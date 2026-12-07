@@ -165,7 +165,12 @@ class LayerTabWidget(QWidget):
         self.map_canvas.set_spatial_index(self._spatial_index)
 
         self.split_container = QSplitter(Qt.Orientation.Vertical)
+        self.split_container.addWidget(self.map_canvas)
+        self.split_container.addWidget(self.attr_view)
+
         self.stack = QStackedWidget()
+        self.stack.addWidget(self.split_container)
+        self.stack.addWidget(self.schema_view)
         layout.addWidget(self.stack, 1)
 
         self._wire_signals()
@@ -201,22 +206,21 @@ class LayerTabWidget(QWidget):
         self.btn_mode_schema.setChecked(mode == "schema")
         self.btn_mode_map.setChecked(mode == "map")
 
-        while self.stack.count() > 0:
-            self.stack.removeWidget(self.stack.widget(0))
-        while self.split_container.count() > 0:
-            self.split_container.widget(0).setParent(None)
-
         if mode == "split":
-            self.split_container.addWidget(self.map_canvas)
-            self.split_container.addWidget(self.attr_view)
+            self.stack.setCurrentWidget(self.split_container)
+            self.map_canvas.setVisible(True)
+            self.attr_view.setVisible(True)
             self.split_container.setSizes([380, 320])
-            self.stack.addWidget(self.split_container)
         elif mode == "table":
-            self.stack.addWidget(self.attr_view)
+            self.stack.setCurrentWidget(self.split_container)
+            self.map_canvas.setVisible(False)
+            self.attr_view.setVisible(True)
         elif mode == "schema":
-            self.stack.addWidget(self.schema_view)
+            self.stack.setCurrentWidget(self.schema_view)
         elif mode == "map":
-            self.stack.addWidget(self.map_canvas)
+            self.stack.setCurrentWidget(self.split_container)
+            self.map_canvas.setVisible(True)
+            self.attr_view.setVisible(False)
 
     def _load_initial_fids_and_geometry(self) -> None:
         lname = self.layer_info.name

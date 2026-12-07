@@ -101,6 +101,53 @@ QStatusBar {
     border-top: 1px solid #E2E8F0;
     color: #475569;
 }
+QCheckBox {
+    spacing: 6px;
+}
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border: 1.5px solid #94A3B8;
+    border-radius: 3px;
+    background-color: #FFFFFF;
+}
+QCheckBox::indicator:hover {
+    border-color: #3B82F6;
+}
+QCheckBox::indicator:checked {
+    background-color: #2563EB;
+    border-color: #2563EB;
+}
+QScrollBar:vertical {
+    background: #F1F5F9;
+    width: 10px;
+    margin: 0px;
+}
+QScrollBar::handle:vertical {
+    background: #CBD5E1;
+    min-height: 24px;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #94A3B8;
+}
+QScrollBar:horizontal {
+    background: #F1F5F9;
+    height: 10px;
+    margin: 0px;
+}
+QScrollBar::handle:horizontal {
+    background: #CBD5E1;
+    min-width: 24px;
+    border-radius: 5px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #94A3B8;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
+}
 """
 
 _DARK_QSS = """
@@ -177,6 +224,53 @@ QStatusBar {
     background-color: #1E293B;
     border-top: 1px solid #334155;
     color: #94A3B8;
+}
+QCheckBox {
+    spacing: 6px;
+}
+QCheckBox::indicator {
+    width: 15px;
+    height: 15px;
+    border: 1.5px solid #64748B;
+    border-radius: 3px;
+    background-color: #1E293B;
+}
+QCheckBox::indicator:hover {
+    border-color: #38BDF8;
+}
+QCheckBox::indicator:checked {
+    background-color: #0284C7;
+    border-color: #38BDF8;
+}
+QScrollBar:vertical {
+    background: #0F172A;
+    width: 10px;
+    margin: 0px;
+}
+QScrollBar::handle:vertical {
+    background: #334155;
+    min-height: 24px;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #475569;
+}
+QScrollBar:horizontal {
+    background: #0F172A;
+    height: 10px;
+    margin: 0px;
+}
+QScrollBar::handle:horizontal {
+    background: #334155;
+    min-width: 24px;
+    border-radius: 5px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #475569;
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
 }
 """
 

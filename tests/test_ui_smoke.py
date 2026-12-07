@@ -41,6 +41,26 @@ def test_main_window_end_to_end_gdb_mount_split_filter_edit_and_export(qapp, sam
         tab = win.tab_widget.widget(0)
         _pump_until(qapp, lambda: tab.attr_view.model.rowCount() == 3)
         assert tab.current_mode == "split"
+        assert tab.map_canvas.isVisibleTo(tab)
+        assert tab.attr_view.isVisibleTo(tab)
+        assert not tab.schema_view.isVisibleTo(tab)
+
+        tab.set_view_mode("table")
+        assert tab.attr_view.isVisibleTo(tab)
+        assert not tab.map_canvas.isVisibleTo(tab)
+        assert not tab.schema_view.isVisibleTo(tab)
+
+        tab.set_view_mode("schema")
+        assert tab.schema_view.isVisibleTo(tab)
+        assert not tab.attr_view.isVisibleTo(tab)
+        assert not tab.map_canvas.isVisibleTo(tab)
+
+        tab.set_view_mode("map")
+        assert tab.map_canvas.isVisibleTo(tab)
+        assert not tab.attr_view.isVisibleTo(tab)
+        assert not tab.schema_view.isVisibleTo(tab)
+
+        tab.set_view_mode("split")
 
         # SQL filter updates both table & canvas
         tab.sql_edit.setText("DLBM = '0101'")
