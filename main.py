@@ -9,7 +9,10 @@ import traceback
 # Enforce offline PROJ & frozen GIS env before any GIS/Qt imports
 if getattr(sys, "frozen", False):
     try:
-        import rthook_gis  # noqa: F401
+        import rthook_gis
+
+        if hasattr(sys, "_MEIPASS"):
+            rthook_gis.configure_frozen_gis_env(sys._MEIPASS)
     except Exception:
         pass
 else:
@@ -24,7 +27,44 @@ from arclite.utils.logger import get_logger, setup_logging
 from arclite.utils.settings import AppSettings
 
 
+def _run_self_check(out_path: str) -> int:
+    try:
+        from pathlib import Path
+        from osgeo import gdal, ogr, osr
+        import openpyxl
+        import pyodbc
+        import shapely
+
+        srs = osr.SpatialReference()
+        epsg_rc = srs.ImportFromEPSG(4526)
+        has_fgdb = ogr.GetDriverByName("OpenFileGDB") is not None
+        lines = [
+            "OK",
+            f"GDAL={gdal.__version__}",
+            f"OpenFileGDB={has_fgdb}",
+            f"EPSG4526={epsg_rc}",
+            f"PROJ_DATA={os.environ.get('PROJ_DATA', '')}",
+            f"PROJ_LIB={os.environ.get('PROJ_LIB', '')}",
+            f"PROJ_NETWORK={os.environ.get('PROJ_NETWORK', '')}",
+            f"SHAPELY={shapely.__version__}",
+            f"OPENPYXL={openpyxl.__version__}",
+            f"PYODBC={pyodbc.version}",
+        ]
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return 0 if (has_fgdb and epsg_rc == 0) else 2
+    except Exception:
+        from pathlib import Path
+
+        Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(out_path).write_text(traceback.format_exc(), encoding="utf-8")
+        return 1
+
+
 def main() -> int:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--self-check":
+        return _run_self_check(sys.argv[2])
+
     setup_logging()
     log = get_logger("arclite.main")
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
