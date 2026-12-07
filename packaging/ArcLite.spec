@@ -18,6 +18,7 @@ gdal_binaries = [(dll, "gdal_dlls") for dll in glob.glob(os.path.join(lib_bin, "
 gis_datas = [
     (share_proj, "proj_data"),
     (share_gdal, "gdal_data"),
+    (os.path.join(root_dir, "assets"), "assets"),
 ]
 if os.path.isdir(gdal_plugins):
     gis_datas.append((gdal_plugins, "gdal_plugins"))

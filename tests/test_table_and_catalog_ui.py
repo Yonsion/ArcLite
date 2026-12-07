@@ -36,8 +36,11 @@ def _pump_until(qapp, pred, timeout_ms: int = 3000) -> None:
 def test_theme_and_log_console(qapp):
     apply_theme(qapp, "light")
     assert "QTableView" in qapp.styleSheet()
+    assert "check_light.svg" in qapp.styleSheet()
+    assert "QScrollBar::add-page" in qapp.styleSheet()
     apply_theme(qapp, "dark")
     assert "QTableView" in qapp.styleSheet()
+    assert "check_dark.svg" in qapp.styleSheet()
     assert not svg_icon("gdb").isNull()
 
     console = LogConsoleWidget()

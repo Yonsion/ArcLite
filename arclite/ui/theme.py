@@ -2,12 +2,22 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Literal
 
 from PySide6.QtCore import QByteArray, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QApplication
+
+
+def _asset_url(filename: str) -> str:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        base = Path(sys._MEIPASS) / "assets"
+    else:
+        base = Path(__file__).resolve().parents[2] / "assets"
+    return (base / filename).as_posix()
 
 _SVG_PATHS: dict[str, str] = {
     "gdb": '<rect x="3" y="4" width="18" height="16" rx="3" fill="none" stroke="{c}" stroke-width="2"/><path d="M3 10h18M9 10v10" stroke="{c}" stroke-width="1.8"/>',
@@ -115,8 +125,9 @@ QCheckBox::indicator:hover {
     border-color: #3B82F6;
 }
 QCheckBox::indicator:checked {
-    background-color: #2563EB;
+    background-color: #EFF6FF;
     border-color: #2563EB;
+    image: url("__CHECK_LIGHT__");
 }
 QAbstractItemView::indicator {
     width: 15px;
@@ -129,8 +140,9 @@ QAbstractItemView::indicator:hover {
     border-color: #2563EB;
 }
 QAbstractItemView::indicator:checked {
-    background-color: #2563EB;
+    background-color: #EFF6FF;
     border-color: #2563EB;
+    image: url("__CHECK_LIGHT__");
 }
 QScrollBar:vertical {
     background: #F1F5F9;
@@ -161,6 +173,10 @@ QScrollBar::handle:horizontal:hover {
 QScrollBar::add-line, QScrollBar::sub-line {
     width: 0px;
     height: 0px;
+}
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
 }
 """
 
@@ -253,8 +269,9 @@ QCheckBox::indicator:hover {
     border-color: #38BDF8;
 }
 QCheckBox::indicator:checked {
-    background-color: #0284C7;
+    background-color: #0F172A;
     border-color: #38BDF8;
+    image: url("__CHECK_DARK__");
 }
 QAbstractItemView::indicator {
     width: 15px;
@@ -267,8 +284,9 @@ QAbstractItemView::indicator:hover {
     border-color: #38BDF8;
 }
 QAbstractItemView::indicator:checked {
-    background-color: #0284C7;
+    background-color: #0F172A;
     border-color: #38BDF8;
+    image: url("__CHECK_DARK__");
 }
 QScrollBar:vertical {
     background: #0F172A;
@@ -300,6 +318,10 @@ QScrollBar::add-line, QScrollBar::sub-line {
     width: 0px;
     height: 0px;
 }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal,
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {
+    background: none;
+}
 """
 
 _CURRENT_THEME = "light"
@@ -312,7 +334,11 @@ def current_theme() -> str:
 def apply_theme(app: QApplication, mode: Literal["light", "dark"] = "light") -> None:
     global _CURRENT_THEME
     _CURRENT_THEME = mode
-    app.setStyleSheet(_DARK_QSS if mode == "dark" else _LIGHT_QSS)
+    if mode == "dark":
+        qss = _DARK_QSS.replace("__CHECK_DARK__", _asset_url("check_dark.svg"))
+    else:
+        qss = _LIGHT_QSS.replace("__CHECK_LIGHT__", _asset_url("check_light.svg"))
+    app.setStyleSheet(qss)
 
 
 def svg_icon(name: str, color: str | None = None, size: int = 18) -> QIcon:

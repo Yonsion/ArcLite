@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -52,7 +53,10 @@ class MainWindow(QMainWindow):
 
         self.setWindowTitle("ArcLite - 轻量地理数据台")
         self.resize(self.settings.window_width, self.settings.window_height)
-        ico_path = Path(__file__).resolve().parents[2] / "assets" / "app.ico"
+        if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+            ico_path = Path(sys._MEIPASS) / "assets" / "app.ico"
+        else:
+            ico_path = Path(__file__).resolve().parents[2] / "assets" / "app.ico"
         if ico_path.exists():
             self.setWindowIcon(QIcon(str(ico_path)))
 
