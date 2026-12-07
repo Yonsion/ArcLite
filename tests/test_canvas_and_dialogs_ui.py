@@ -57,17 +57,34 @@ def test_schema_editor_locks_system_fields_and_respects_mdb_capabilities(qapp):
     chk_sys = view.table.item(0, 0)
     assert not (chk_sys.flags() & Qt.ItemFlag.ItemIsUserCheckable)
 
+    # Row-selection fallback when checkbox is not ticked
+    emitted: list[list[str]] = []
+    view.delete_fields_requested.connect(lambda names: emitted.append(names))
+    view.table.selectRow(1)
+    view._on_delete()
+    assert emitted == [["DLBM"]]
+
 
 def test_field_dialog_disables_alias_for_mdb_and_blocks_invalid_names(qapp):
     info = _mdb_layer_info()
-    dlg = FieldDialog(info.capabilities, {f.name for f in info.fields})
+    dlg = FieldDialog(info.capabilities, {f.name for f in info.fields}, existing_fields_order=[f.name for f in info.fields])
     assert not dlg.alias_edit.isEnabled()
+    assert not dlg.insert_combo.isEnabled()
+    assert dlg.insert_after() is None
     dlg.name_edit.setText("123BAD")
     assert not dlg.ok_btn.isEnabled()
     dlg.name_edit.setText("BZ")
     assert dlg.ok_btn.isEnabled()
     spec = dlg.build_field_spec()
     assert spec.name == "BZ"
+
+    gdb_caps = EngineCapabilities(
+        True, True, True, True, True, True, True, True, True, False, False, False, "OGRSQL", reorder_fields=True
+    )
+    gdb_dlg = FieldDialog(gdb_caps, {"OBJECTID", "DLBM"}, existing_fields_order=["OBJECTID", "DLBM"])
+    assert gdb_dlg.insert_combo.isEnabled()
+    gdb_dlg.insert_combo.setCurrentIndex(1)
+    assert gdb_dlg.insert_after() == "OBJECTID"
 
 
 def test_vector_canvas_zoom_select_and_pulse_signals(qapp):

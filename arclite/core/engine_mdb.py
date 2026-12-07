@@ -439,7 +439,9 @@ class MdbEngine(BaseGeoEngine):
                 pass
             raise EngineError(f"MDB 属性保存失败已回滚: {exc}") from exc
 
-    def add_fields(self, layer_name: str, fields: list[FieldSpec]) -> None:
+    def add_fields(self, layer_name: str, fields: list[FieldSpec], insert_after: str | None = None) -> None:
+        if insert_after is not None:
+            raise ValidationError("MDB 仅支持在表末尾追加字段，请先一键无损升级为 GDB 后再调整字段顺序。")
         info = self.get_layer_info(layer_name)
         existing = {f.name for f in info.fields}
         for spec in fields:

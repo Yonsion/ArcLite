@@ -27,6 +27,7 @@ class FieldDialog(QDialog):
         capabilities: EngineCapabilities,
         existing_names: set[str],
         initial_spec: FieldSpec | None = None,
+        existing_fields_order: list[str] | None = None,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -78,11 +79,22 @@ class FieldDialog(QDialog):
         self.nullable_chk = QCheckBox("允许为空 (Nullable)")
         self.nullable_chk.setChecked(initial_spec.nullable if initial_spec else True)
 
+        self.insert_combo = QComboBox()
+        self.insert_combo.addItem("表末尾 (默认)", None)
+        for fn in (existing_fields_order or []):
+            self.insert_combo.addItem(f"在 {fn} 之后", fn)
+        if self._is_alter or not capabilities.reorder_fields:
+            self.insert_combo.setEnabled(False)
+            if not self._is_alter and not capabilities.reorder_fields:
+                self.insert_combo.setToolTip("当前格式仅支持在末尾追加字段，如需插入指定位置请先一键升级为 GDB。")
+
         form.addRow("字段名*:", self.name_edit)
         form.addRow("别名:", self.alias_edit)
         form.addRow("数据类型:", self.type_combo)
         form.addRow("长度 (Text):", self.width_spin)
         form.addRow("小数精度:", self.precision_spin)
+        if not self._is_alter:
+            form.addRow("插入位置:", self.insert_combo)
         form.addRow("", self.nullable_chk)
         layout.addLayout(form)
 
@@ -108,6 +120,11 @@ class FieldDialog(QDialog):
         self.width_spin.setEnabled(ft == LogicalFieldType.TEXT)
         self.precision_spin.setEnabled(ft in (LogicalFieldType.FLOAT, LogicalFieldType.DOUBLE))
         self._revalidate()
+
+    def insert_after(self) -> str | None:
+        if not self.insert_combo.isEnabled():
+            return None
+        return self.insert_combo.currentData()
 
     def build_field_spec(self) -> FieldSpec:
         ft: LogicalFieldType = self.type_combo.currentData()

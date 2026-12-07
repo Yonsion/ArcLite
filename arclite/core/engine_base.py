@@ -105,8 +105,8 @@ class BaseGeoEngine(ABC):
         """Commit attribute updates and/or feature deletions."""
 
     @abstractmethod
-    def add_fields(self, layer_name: str, fields: list[FieldSpec]) -> None:
-        """Add one or more user fields to a layer/table."""
+    def add_fields(self, layer_name: str, fields: list[FieldSpec], insert_after: str | None = None) -> None:
+        """Add one or more user fields to a layer/table, optionally after a specific field."""
 
     @abstractmethod
     def delete_fields(self, layer_name: str, field_names: list[str]) -> None:

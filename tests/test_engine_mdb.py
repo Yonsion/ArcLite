@@ -128,7 +128,10 @@ def _make_10x_conn() -> FakeOdbcConnection:
             ("{DM-1}", "DM_DL", dom_xml),
         ],
         "GDB_ItemRelationships": [("{DS-1}", "{FC-1}")],
-        "GDB_GeomColumns": [("宗地", "Shape", 1, 1, 38500000.0, 3400000.0, 38500100.0, 34000100.0)],
+        "GDB_GeomColumns": [
+            ("GDB_Items", "Shape", 1, 1, 0.0, 0.0, 1.0, 1.0),
+            ("宗地", "Shape", 1, 1, 38500000.0, 3400000.0, 38500100.0, 34000100.0),
+        ],
         "GDB_SpatialRefs": [(1, 'GEOGCS["GCS_WGS_1984",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137.0,298.257223563]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]]')],
         "宗地": [
             (1, pt_blob, "0101", "正常"),
@@ -151,6 +154,7 @@ def test_parse_arcgis_10x_gdb_items_xml_with_chinese_names_and_domains():
     conn = _make_10x_conn()
     meta = parse_mdb_metadata(conn)
     assert meta.generation == MdbGeneration.ARCGIS_10X
+    assert "GDB_Items" not in meta.tables
     assert "基本要素集" in meta.datasets and "宗地" in meta.datasets["基本要素集"]
     tmeta = meta.tables["宗地"]
     assert tmeta.alias == "宗地图斑"

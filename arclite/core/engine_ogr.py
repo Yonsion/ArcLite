@@ -64,6 +64,7 @@ def _capabilities_for(fmt: DataSourceFormat) -> EngineCapabilities:
             transactional_rollback=False,
             atomic_file_rewrite=False,
             sql_dialect="OGRSQL",
+            reorder_fields=True,
         )
     if fmt == DataSourceFormat.GPKG:
         return EngineCapabilities(
@@ -80,6 +81,7 @@ def _capabilities_for(fmt: DataSourceFormat) -> EngineCapabilities:
             transactional_rollback=True,
             atomic_file_rewrite=False,
             sql_dialect="SQLite",
+            reorder_fields=True,
         )
     if fmt == DataSourceFormat.SHP:
         return EngineCapabilities(
@@ -98,6 +100,7 @@ def _capabilities_for(fmt: DataSourceFormat) -> EngineCapabilities:
             sql_dialect="OGRSQL",
             max_field_name_bytes=10,
             max_text_width=254,
+            reorder_fields=True,
         )
     return EngineCapabilities(
         has_feature_datasets=False,
@@ -113,6 +116,7 @@ def _capabilities_for(fmt: DataSourceFormat) -> EngineCapabilities:
         transactional_rollback=True,
         atomic_file_rewrite=True,
         sql_dialect="OGRSQL",
+        reorder_fields=True,
     )
 
 
@@ -816,7 +820,7 @@ class OgrEngine(BaseGeoEngine):
             fd.SetAlternativeName(spec.alias)
         return fd
 
-    def add_fields(self, layer_name: str, fields: list[FieldSpec]) -> None:
+    def add_fields(self, layer_name: str, fields: list[FieldSpec], insert_after: str | None = None) -> None:
         info = self.get_layer_info(layer_name)
         existing = {f.name for f in info.fields}
         for spec in fields:
@@ -828,10 +832,23 @@ class OgrEngine(BaseGeoEngine):
         if self.format == DataSourceFormat.GEOJSON:
             def _add_gj(src_lyr: ogr.Layer, out_lyr: ogr.Layer) -> None:
                 sdefn = src_lyr.GetLayerDefn()
+                fid_col = src_lyr.GetFIDColumn() or "FID"
+                inserted = False
+                if insert_after and insert_after.lower() == fid_col.lower():
+                    for spec in fields:
+                        out_lyr.CreateField(self._build_ogr_field_defn(spec))
+                    inserted = True
                 for i in range(sdefn.GetFieldCount()):
-                    out_lyr.CreateField(sdefn.GetFieldDefn(i))
-                for spec in fields:
-                    out_lyr.CreateField(self._build_ogr_field_defn(spec))
+                    fd = sdefn.GetFieldDefn(i)
+                    out_lyr.CreateField(fd)
+                    if not inserted and insert_after and fd.GetName().lower() == insert_after.lower():
+                        for spec in fields:
+                            out_lyr.CreateField(self._build_ogr_field_defn(spec))
+                        inserted = True
+                if not inserted:
+                    for spec in fields:
+                        out_lyr.CreateField(self._build_ogr_field_defn(spec))
+
                 odefn = out_lyr.GetLayerDefn()
                 src_lyr.ResetReading()
                 for sfeat in src_lyr:
@@ -846,11 +863,116 @@ class OgrEngine(BaseGeoEngine):
 
         ds = self._require_ds()
         lyr = self._require_layer(layer_name)
-        for spec in fields:
-            err = lyr.CreateField(self._build_ogr_field_defn(spec))
-            if err != 0:
-                raise EngineError(f"创建字段 '{spec.name}' 失败 (OGR code {err})")
-        ds.FlushCache()
+        if insert_after is None:
+            for spec in fields:
+                err = lyr.CreateField(self._build_ogr_field_defn(spec))
+                if err != 0:
+                    raise EngineError(f"创建字段 '{spec.name}' 失败 (OGR code {err})")
+            ds.FlushCache()
+            return
+
+        if lyr.TestCapability(ogr.OLCReorderFields):
+            defn = lyr.GetLayerDefn()
+            fid_col = lyr.GetFIDColumn() or "FID"
+            if insert_after.lower() == fid_col.lower() and defn.GetFieldIndex(insert_after) < 0:
+                target_idx = 0
+            else:
+                pos = defn.GetFieldIndex(insert_after)
+                if pos < 0:
+                    raise ValidationError(f"未找到目标参考字段 '{insert_after}'")
+                target_idx = pos + 1
+            for spec in fields:
+                err = lyr.CreateField(self._build_ogr_field_defn(spec))
+                if err != 0:
+                    raise EngineError(f"创建字段 '{spec.name}' 失败 (OGR code {err})")
+                new_idx = lyr.GetLayerDefn().GetFieldCount() - 1
+                if target_idx < new_idx:
+                    rc = lyr.ReorderField(new_idx, target_idx)
+                    if rc != 0:
+                        raise EngineError(f"调整字段 '{spec.name}' 顺序失败 (OGR code {rc})")
+                target_idx += 1
+            ds.FlushCache()
+            return
+
+        # OpenFileGDB lacks OLCReorderFields: safely rebuild layer via temp layer + Rename
+        self._gdb_insert_fields_rebuild(ds, lyr, layer_name, fields, insert_after)
+
+    def _gdb_insert_fields_rebuild(
+        self,
+        ds: gdal.Dataset,
+        src_lyr: ogr.Layer,
+        layer_name: str,
+        fields: list[FieldSpec],
+        insert_after: str,
+    ) -> None:
+        sdefn = src_lyr.GetLayerDefn()
+        fid_col = src_lyr.GetFIDColumn() or "OBJECTID"
+        if insert_after.lower() == fid_col.lower() and sdefn.GetFieldIndex(insert_after) < 0:
+            insert_pos = 0
+        else:
+            pos = sdefn.GetFieldIndex(insert_after)
+            if pos < 0:
+                raise ValidationError(f"未找到目标参考字段 '{insert_after}'")
+            insert_pos = pos + 1
+
+        tmp_name = f"{layer_name}__arclite_reord"
+        for i in range(ds.GetLayerCount()):
+            if ds.GetLayer(i).GetName() == tmp_name:
+                ds.DeleteLayer(i)
+                break
+
+        opts: list[str] = []
+        ds_name = self._dataset_map.get(layer_name)
+        if ds_name:
+            opts.append(f"FEATURE_DATASET={ds_name}")
+
+        tmp_lyr = ds.CreateLayer(tmp_name, src_lyr.GetSpatialRef(), src_lyr.GetGeomType(), options=opts)
+        if tmp_lyr is None:
+            raise EngineError("创建临时重建图层失败，未修改原图层。")
+        try:
+            for i in range(sdefn.GetFieldCount()):
+                if i == insert_pos:
+                    for spec in fields:
+                        tmp_lyr.CreateField(self._build_ogr_field_defn(spec))
+                tmp_lyr.CreateField(sdefn.GetFieldDefn(i))
+            if insert_pos >= sdefn.GetFieldCount():
+                for spec in fields:
+                    tmp_lyr.CreateField(self._build_ogr_field_defn(spec))
+
+            odefn = tmp_lyr.GetLayerDefn()
+            src_lyr.ResetReading()
+            src_count = src_lyr.GetFeatureCount()
+            copied = 0
+            for sfeat in src_lyr:
+                dfeat = ogr.Feature(odefn)
+                dfeat.SetFrom(sfeat)
+                if sfeat.GetFID() > 0:
+                    dfeat.SetFID(sfeat.GetFID())
+                tmp_lyr.CreateFeature(dfeat)
+                copied += 1
+            if src_count >= 0 and copied != src_count:
+                raise EngineError(f"重建校验要素数不匹配 ({copied} != {src_count})，已中止替换。")
+
+            src_lyr = None
+            src_idx = next(i for i in range(ds.GetLayerCount()) if ds.GetLayer(i).GetName() == layer_name)
+            ds.DeleteLayer(src_idx)
+            rc = tmp_lyr.Rename(layer_name)
+            if rc != 0:
+                raise EngineError(f"重命名重建图层失败 (OGR code {rc})")
+            tmp_lyr = None
+            ds.FlushCache()
+            ds = None
+            self.close()
+            self.open()
+        except Exception:
+            try:
+                for i in range(ds.GetLayerCount()):
+                    if ds.GetLayer(i).GetName() == tmp_name:
+                        ds.DeleteLayer(i)
+                        break
+            except Exception:
+                pass
+            raise
 
     def delete_fields(self, layer_name: str, field_names: list[str]) -> None:
         info = self.get_layer_info(layer_name)

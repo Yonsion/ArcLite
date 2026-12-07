@@ -51,6 +51,38 @@ def test_gdb_schema_crud_and_attribute_commit(sample_gdb: Path):
         assert "BZ_NEW" not in {f.name for f in eng2.get_layer_info("Parcels").fields}
 
 
+def test_insert_field_at_specific_position_across_gdb_gpkg_shp_geojson(sample_gdb: Path, sample_gpkg: Path, sample_shp_gb18030: Path, sample_geojson: Path):
+    # GDB (rebuilds layer cleanly inside FD_Base, preserves aliases, domains, Z-geoms, and count)
+    with OgrEngine(str(sample_gdb), "ds1") as eng:
+        eng.add_fields("Parcels", [FieldSpec("MID_COL", LogicalFieldType.TEXT, alias="中间列", width=30)], insert_after="DLBM")
+        info = eng.get_layer_info("Parcels")
+        names = [f.name for f in info.fields]
+        assert names.index("MID_COL") == names.index("DLBM") + 1
+        assert info.dataset_name == "FD_Base"
+        assert info.has_z and info.feature_count == 3
+        by_name = {f.name: f for f in info.fields}
+        assert by_name["DLBM"].alias == "地类编码" and by_name["DLBM"].domain_name == "DM_DL"
+        assert by_name["MID_COL"].alias == "中间列"
+
+    # GPKG (OLCReorderFields)
+    with OgrEngine(str(sample_gpkg), "ds2") as geng:
+        geng.add_fields("Points", [FieldSpec("MID_G", LogicalFieldType.TEXT, width=20)], insert_after="NAME")
+        gnames = [f.name for f in geng.get_layer_info("Points").fields]
+        assert gnames.index("MID_G") == gnames.index("NAME") + 1
+
+    # SHP (OLCReorderFields)
+    with OgrEngine(str(sample_shp_gb18030), "ds3") as seng:
+        seng.add_fields("legacy_cn", [FieldSpec("MID_S", LogicalFieldType.TEXT, width=20)], insert_after="FID")
+        snames = [f.name for f in seng.get_layer_info("legacy_cn").fields]
+        assert snames.index("MID_S") == 1
+
+    # GeoJSON (atomic rewrite in exact order)
+    with OgrEngine(str(sample_geojson), "ds4") as jeng:
+        jeng.add_fields("sample", [FieldSpec("MID_J", LogicalFieldType.TEXT, width=20)], insert_after="FID")
+        jnames = [f.name for f in jeng.get_layer_info("sample").fields]
+        assert jnames.index("MID_J") == 1
+
+
 def test_gpkg_transaction_rollback_on_failure(sample_gpkg: Path):
     with OgrEngine(str(sample_gpkg), "ds2") as eng:
         fids = eng.query_fids("Points")

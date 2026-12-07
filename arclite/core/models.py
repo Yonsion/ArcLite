@@ -82,6 +82,7 @@ class EngineCapabilities:
     sql_dialect: str
     max_field_name_bytes: int | None = None
     max_text_width: int = 65535
+    reorder_fields: bool = False
 
 
 @dataclass(frozen=True)

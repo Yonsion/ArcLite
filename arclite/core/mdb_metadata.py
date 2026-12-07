@@ -147,6 +147,8 @@ def _apply_geom_columns(conn: Any, table_set_upper: dict[str, str], meta: MdbMet
         cur.execute(f"SELECT TableName, FieldName, ShapeType, SRID, ExtentLeft, ExtentBottom, ExtentRight, ExtentTop FROM [{tname}]")
         for row in cur.fetchall():
             tbl = str(row[0])
+            if is_system_table(tbl):
+                continue
             if tbl not in meta.tables:
                 meta.tables[tbl] = MdbTableMeta(name=tbl, alias=tbl)
             tm = meta.tables[tbl]

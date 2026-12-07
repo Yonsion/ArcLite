@@ -439,12 +439,18 @@ class LayerTabWidget(QWidget):
     def _on_add_field(self) -> None:
         if not self._ensure_clean_for_ddl():
             return
-        dlg = FieldDialog(self.layer_info.capabilities, {f.name for f in self.layer_info.fields}, parent=self)
+        dlg = FieldDialog(
+            self.layer_info.capabilities,
+            {f.name for f in self.layer_info.fields},
+            existing_fields_order=[f.name for f in self.layer_info.fields],
+            parent=self,
+        )
         if dlg.exec() == FieldDialog.DialogCode.Accepted:
             spec = dlg.build_field_spec()
+            pos_after = dlg.insert_after()
             lname = self.layer_info.name
             self._worker.submit(
-                lambda eng, tok, ln=lname, sp=spec: eng.add_fields(ln, [sp]),
+                lambda eng, tok, ln=lname, sp=spec, pa=pos_after: eng.add_fields(ln, [sp], insert_after=pa),
                 TaskPriority.HIGH,
                 on_finished=lambda _: self._reload_layer_after_mutation(),
                 on_failed=lambda exc: QMessageBox.critical(self, "新增字段失败", str(exc)),

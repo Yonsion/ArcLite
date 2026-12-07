@@ -118,6 +118,20 @@ QCheckBox::indicator:checked {
     background-color: #2563EB;
     border-color: #2563EB;
 }
+QAbstractItemView::indicator {
+    width: 15px;
+    height: 15px;
+    border: 1.5px solid #64748B;
+    border-radius: 3px;
+    background-color: #FFFFFF;
+}
+QAbstractItemView::indicator:hover {
+    border-color: #2563EB;
+}
+QAbstractItemView::indicator:checked {
+    background-color: #2563EB;
+    border-color: #2563EB;
+}
 QScrollBar:vertical {
     background: #F1F5F9;
     width: 10px;
@@ -239,6 +253,20 @@ QCheckBox::indicator:hover {
     border-color: #38BDF8;
 }
 QCheckBox::indicator:checked {
+    background-color: #0284C7;
+    border-color: #38BDF8;
+}
+QAbstractItemView::indicator {
+    width: 15px;
+    height: 15px;
+    border: 1.5px solid #94A3B8;
+    border-radius: 3px;
+    background-color: #1E293B;
+}
+QAbstractItemView::indicator:hover {
+    border-color: #38BDF8;
+}
+QAbstractItemView::indicator:checked {
     background-color: #0284C7;
     border-color: #38BDF8;
 }

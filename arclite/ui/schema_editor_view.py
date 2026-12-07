@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -40,6 +41,7 @@ class SchemaEditorView(QWidget):
         bar = QHBoxLayout()
         self.btn_add = QPushButton("新增字段")
         self.btn_alter = QPushButton("修改字段")
+        self.btn_select_all = QPushButton("全选 / 取消")
         self.btn_delete = QPushButton("删除选中字段")
         self.btn_export_dict = QPushButton("导出 Excel 字典")
         self.btn_template = QPushButton("下载建表模板")
@@ -47,6 +49,7 @@ class SchemaEditorView(QWidget):
 
         self.btn_add.clicked.connect(self.add_field_requested.emit)
         self.btn_alter.clicked.connect(self._on_alter)
+        self.btn_select_all.clicked.connect(self._on_toggle_select_all)
         self.btn_delete.clicked.connect(self._on_delete)
         self.btn_export_dict.clicked.connect(self.export_dict_requested.emit)
         self.btn_template.clicked.connect(self.download_template_requested.emit)
@@ -55,6 +58,7 @@ class SchemaEditorView(QWidget):
         for b in (
             self.btn_add,
             self.btn_alter,
+            self.btn_select_all,
             self.btn_delete,
             self.btn_export_dict,
             self.btn_template,
@@ -80,6 +84,7 @@ class SchemaEditorView(QWidget):
         )
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
         self.table.horizontalHeader().setStretchLastSection(True)
+        self.table.setColumnWidth(0, 56)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setDefaultSectionSize(26)
@@ -127,11 +132,33 @@ class SchemaEditorView(QWidget):
             if not (f.is_system or is_system_field(f.name)):
                 self.alter_field_requested.emit(f)
 
+    def _on_toggle_select_all(self) -> None:
+        checkable_rows = []
+        for r in range(self.table.rowCount()):
+            chk = self.table.item(r, 0)
+            if chk and (chk.flags() & Qt.ItemFlag.ItemIsUserCheckable):
+                checkable_rows.append(chk)
+        if not checkable_rows:
+            return
+        all_checked = all(chk.checkState() == Qt.CheckState.Checked for chk in checkable_rows)
+        target_state = Qt.CheckState.Unchecked if all_checked else Qt.CheckState.Checked
+        for chk in checkable_rows:
+            chk.setCheckState(target_state)
+
     def _on_delete(self) -> None:
         selected: list[str] = []
         for r in range(self.table.rowCount()):
             chk = self.table.item(r, 0)
             if chk and chk.checkState() == Qt.CheckState.Checked:
                 selected.append(self._layer_info.fields[r].name)
+        if not selected:
+            for idx in self.table.selectionModel().selectedRows():
+                r = idx.row()
+                if 0 <= r < len(self._layer_info.fields):
+                    f = self._layer_info.fields[r]
+                    if not (f.is_system or is_system_field(f.name)):
+                        selected.append(f.name)
         if selected:
             self.delete_fields_requested.emit(selected)
+        else:
+            QMessageBox.information(self, "未选择字段", "请先勾选左侧复选框，或选中要删除的非系统字段行。")
