@@ -54,6 +54,21 @@ a = Analysis(
     noarchive=False,
 )
 
+# Deduplicate DLLs already auto-collected into _internal root by PyInstaller
+_root_dlls = {
+    os.path.basename(dest).lower()
+    for dest, _src, _kind in a.binaries
+    if os.path.dirname(dest) == ""
+}
+a.binaries = [
+    entry
+    for entry in a.binaries
+    if not (
+        os.path.dirname(entry[0]).replace("\\", "/") == "gdal_dlls"
+        and os.path.basename(entry[0]).lower() in _root_dlls
+    )
+]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(
