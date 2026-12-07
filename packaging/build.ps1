@@ -35,6 +35,14 @@ if ($WebEngineDlls) {
 
 Write-Host "==> PyInstaller bundle verified cleanly at $DistDir"
 
+$RedistExe = Join-Path $RepoRoot "redist\accessdatabaseengine_X64.exe"
+if (Test-Path $RedistExe) {
+    $TargetRedist = Join-Path $DistDir "redist"
+    New-Item -ItemType Directory -Force -Path $TargetRedist | Out-Null
+    Copy-Item -Path $RedistExe -Destination (Join-Path $TargetRedist "accessdatabaseengine_X64.exe") -Force
+    Write-Host "==> Copied redist\accessdatabaseengine_X64.exe into $TargetRedist"
+}
+
 if (-not $SkipInstaller) {
     $iscc = Get-Command iscc -ErrorAction SilentlyContinue
     if ($null -eq $iscc) {
