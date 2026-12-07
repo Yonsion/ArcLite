@@ -316,6 +316,18 @@ class LayerTabWidget(QWidget):
         self.status_summary_changed.emit()
 
     def toggle_edit_mode(self, checked: bool) -> None:
+        if checked and self.layer_info.capabilities.atomic_file_rewrite:
+            self._worker.submit(
+                lambda eng, tok: bool(getattr(eng, "is_large_geojson", False)),
+                TaskPriority.HIGH,
+                on_finished=lambda large: QMessageBox.information(
+                    self,
+                    "大文件 GeoJSON 提示",
+                    "当前 GeoJSON 文件超过 50 MB，保存修改时将完整重写文件，耗时可能较长。",
+                )
+                if large
+                else None,
+            )
         if not checked and self.edit_session.has_dirty():
             reply = QMessageBox.question(
                 self,
@@ -350,12 +362,13 @@ class LayerTabWidget(QWidget):
         lname = self.layer_info.name
 
         def _on_ok(res) -> None:
+            had_deletes = res.committed_deletes > 0
             self.edit_session.revert_all()
             self._refresh_edit_buttons()
             if res.backup_path:
                 _LOG.info("已自动备份 MDB 至: %s", res.backup_path)
             _LOG.info("保存成功: 更新 %d 项, 删除 %d 行", res.committed_updates, res.committed_deletes)
-            self._reload_layer_after_mutation()
+            self._reload_layer_after_mutation(reload_geometry=had_deletes)
 
         def _on_err(exc: Exception) -> None:
             if isinstance(exc, PartialCommitError):
@@ -387,20 +400,34 @@ class LayerTabWidget(QWidget):
             QMessageBox.warning(self, "请先处理属性编辑", str(exc))
             return False
 
-    def _reload_layer_after_mutation(self) -> None:
+    def _reload_layer_after_mutation(self, reload_geometry: bool = False) -> None:
         lname = self.layer_info.name
         w = self._active_where
 
         def _fetch(eng, tok):
-            return eng.get_layer_info(lname), eng.query_fids(lname, w or None)
+            return eng.get_layer_info(lname), eng.query_fids(lname, None), eng.query_fids(lname, w or None)
 
         def _on_ok(res) -> None:
-            info, fids = res
+            info, all_fids, fids = res
             self.layer_info = info
+            self._all_fids = list(all_fids)
+            self._filtered_fids = list(fids)
+            self._selected_fids &= set(all_fids)
             self.attr_view.update_layer_info(info)
             self.schema_view.set_layer_info(info)
-            self._filtered_fids = list(fids)
             self.attr_view.set_fids(fids)
+
+            self.field_insert_combo.clear()
+            self.field_insert_combo.addItem("+ 插入字段", "")
+            for f in info.fields:
+                self.field_insert_combo.addItem(f.name, f.name)
+
+            lbl_field = self.map_canvas.canvas_view.style.label_field
+            if lbl_field and lbl_field not in {f.name for f in info.fields}:
+                self.map_canvas.set_labels(None)
+
+            if reload_geometry and self._has_geometry:
+                self._start_geometry_stream()
             self.status_summary_changed.emit()
 
         self._worker.submit(_fetch, TaskPriority.HIGH, on_finished=_on_ok)
@@ -455,13 +482,19 @@ class LayerTabWidget(QWidget):
     def _on_export_dict(self) -> None:
         fp, _ = QFileDialog.getSaveFileName(self, "导出 Excel 数据字典", f"{self.layer_info.name}_表结构.xlsx", "Excel (*.xlsx)")
         if fp:
-            export_schema_to_excel(self.layer_info, Path(fp))
-            _LOG.info("已导出表结构字典: %s", fp)
+            try:
+                export_schema_to_excel(self.layer_info, Path(fp))
+                _LOG.info("已导出表结构字典: %s", fp)
+            except Exception as exc:
+                QMessageBox.critical(self, "导出失败", str(exc))
 
     def _on_download_template(self) -> None:
         fp, _ = QFileDialog.getSaveFileName(self, "保存 Excel 建表模板", "ArcLite_建表模板.xlsx", "Excel (*.xlsx)")
         if fp:
-            export_blank_template(Path(fp))
+            try:
+                export_blank_template(Path(fp))
+            except Exception as exc:
+                QMessageBox.critical(self, "保存模板失败", str(exc))
 
     def _on_import_excel(self) -> None:
         if not self._ensure_clean_for_ddl():

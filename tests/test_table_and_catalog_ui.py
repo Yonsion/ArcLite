@@ -77,6 +77,41 @@ def test_virtual_page_model_lazy_loads_pages_and_tracks_dirty_edits(qapp, sample
         # Request row 2 (page 1) -> LRU max_cached_pages=1 evicts page 0
         _ = model.data(model.index(2, dlbm_col), Qt.ItemDataRole.DisplayRole)
         _pump_until(qapp, lambda: len(model.cached_page_keys()) <= 1 and 1 in model.cached_page_keys())
+
+        # System column OBJECTID must be rejected by setData even when EditSession is active
+        assert not model.setData(model.index(0, 0), 999, Qt.ItemDataRole.EditRole)
+
+        # Epoch guard: reset fids immediately after triggering fetch -> stale page ignored
+        model.invalidate_cache()
+        _ = model.data(model.index(0, dlbm_col), Qt.ItemDataRole.DisplayRole)
+        model.set_fids([])
+        _pump_until(qapp, lambda: model.rowCount() == 0)
+        assert model.cached_page_keys() == []
+    finally:
+        worker.shutdown()
+
+
+def test_attr_table_selected_only_preserves_selection(qapp, sample_gdb: Path):
+    from arclite.ui.attr_table_view import AttrTableView
+    worker = DataSourceWorker(lambda: OgrEngine(str(sample_gdb), "ds1"))
+    worker.start()
+    try:
+        done = {}
+        worker.submit(
+            lambda eng, tok: (eng.get_layer_info("Parcels"), eng.query_fids("Parcels")),
+            TaskPriority.HIGH,
+            on_finished=lambda res: done.setdefault("res", res),
+        )
+        _pump_until(qapp, lambda: "res" in done)
+        info, fids = done["res"]
+        view = AttrTableView(info, worker, EditSession())
+        view.set_fids(fids)
+        view.select_and_scroll_to_fids({fids[0], fids[2]})
+        view.chk_selected_only.setChecked(True)
+        assert view._last_selected_fids == {fids[0], fids[2]}
+        assert view.model.rowCount() == 2
+        view.chk_selected_only.setChecked(False)
+        assert view.model.rowCount() == 3
     finally:
         worker.shutdown()
 

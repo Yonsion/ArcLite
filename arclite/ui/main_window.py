@@ -245,15 +245,24 @@ class MainWindow(QMainWindow):
                     return
             widget.close_tab()
             self._open_tabs.pop((widget.ds_id, widget.layer_info.name), None)
+            widget.deleteLater()
         self.tab_widget.removeTab(idx)
 
     def _close_datasource(self, ds_id: str) -> None:
+        for i in range(self.tab_widget.count()):
+            w = self.tab_widget.widget(i)
+            if isinstance(w, LayerTabWidget) and w.ds_id == ds_id and w.edit_session.has_dirty():
+                ans = QMessageBox.question(self, "未保存修改", f"图层 '{w.layer_info.name}' 有未保存的编辑，确定放弃并移除数据源？")
+                if ans != QMessageBox.StandardButton.Yes:
+                    return
+                break
         for i in range(self.tab_widget.count() - 1, -1, -1):
             w = self.tab_widget.widget(i)
             if isinstance(w, LayerTabWidget) and w.ds_id == ds_id:
                 w.close_tab()
                 self._open_tabs.pop((w.ds_id, w.layer_info.name), None)
                 self.tab_widget.removeTab(i)
+                w.deleteLater()
         self.workspace_manager.close_datasource(ds_id)
 
     def _refresh_datasource(self, ds_id: str) -> None:
@@ -266,10 +275,17 @@ class MainWindow(QMainWindow):
         fp, _ = QFileDialog.getSaveFileName(self, "导出表结构字典", f"{layer_name}_表结构.xlsx", "Excel (*.xlsx)")
         if not fp:
             return
+
+        def _save_dict(info: LayerInfo) -> None:
+            try:
+                export_schema_to_excel(info, Path(fp))
+            except Exception as exc:
+                QMessageBox.critical(self, "导出字典失败", str(exc))
+
         worker.submit(
             lambda eng, tok, ln=layer_name: eng.get_layer_info(ln),
             TaskPriority.HIGH,
-            on_finished=lambda info: export_schema_to_excel(info, Path(fp)),
+            on_finished=_save_dict,
         )
 
     def _open_upgrade_dialog(self, ds_id: str) -> None:
@@ -341,6 +357,20 @@ class MainWindow(QMainWindow):
         self.settings.theme = next_mode
 
     def closeEvent(self, event) -> None:
+        dirty_tabs = [
+            w.layer_info.name
+            for i in range(self.tab_widget.count())
+            if isinstance((w := self.tab_widget.widget(i)), LayerTabWidget) and w.edit_session.has_dirty()
+        ]
+        if dirty_tabs:
+            ans = QMessageBox.question(
+                self,
+                "未保存修改",
+                f"以下图层有未保存的编辑：{', '.join(dirty_tabs)}\n确定放弃修改并退出？",
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                event.ignore()
+                return
         for i in range(self.tab_widget.count()):
             w = self.tab_widget.widget(i)
             if isinstance(w, LayerTabWidget):

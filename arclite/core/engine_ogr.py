@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime
 import os
+import struct
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -260,8 +262,15 @@ class OgrEngine(BaseGeoEngine):
             self._ds = gdal.OpenEx(self.path, flags, open_options=open_opts)
         except Exception as exc:
             if flags & gdal.OF_UPDATE:
-                # Fallback to readonly if file is read-only on disk
                 self._ds = gdal.OpenEx(self.path, gdal.OF_VECTOR | gdal.OF_READONLY, open_options=open_opts)
+                self.capabilities = replace(
+                    self.capabilities,
+                    edit_attributes=False,
+                    delete_features=False,
+                    add_fields=False,
+                    delete_fields=False,
+                    alter_fields=False,
+                )
             else:
                 raise EngineError(f"Failed to open {self.path}: {exc}") from exc
         if self._ds is None:
@@ -271,12 +280,18 @@ class OgrEngine(BaseGeoEngine):
     def _detect_shp_encoding_option(self) -> str:
         dbf = Path(self.path).with_suffix(".dbf")
         if dbf.exists():
-            raw = dbf.read_bytes()[:65536]
-            try:
-                raw.decode("utf-8")
-                return "ENCODING=UTF-8"
-            except UnicodeDecodeError:
-                return "ENCODING=GB18030"
+            raw = dbf.read_bytes()
+            header_len = struct.unpack_from("<H", raw, 8)[0] if len(raw) >= 10 else 32
+            payload = raw[header_len : header_len + 65536]
+            # Trim up to 3 trailing incomplete UTF-8 continuation bytes
+            for trim in range(4):
+                chunk = payload[: len(payload) - trim] if trim else payload
+                try:
+                    chunk.decode("utf-8")
+                    return "ENCODING=UTF-8"
+                except UnicodeDecodeError:
+                    continue
+            return "ENCODING=GB18030"
         return "ENCODING=UTF-8"
 
     def close(self) -> None:

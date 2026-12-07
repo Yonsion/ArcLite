@@ -40,12 +40,14 @@ class VirtualPageTableModel(QAbstractTableModel):
         self._pages: OrderedDict[int, FeaturePage] = OrderedDict()
         self._pending_pages: set[int] = set()
         self._selected_only_fids: list[int] | None = None
+        self._epoch: int = 0
 
     def cached_page_keys(self) -> list[int]:
         return list(self._pages.keys())
 
     def update_layer_info(self, info: LayerInfo) -> None:
         self.beginResetModel()
+        self._epoch += 1
         self.layer_info = info
         self._pages.clear()
         self._pending_pages.clear()
@@ -53,6 +55,7 @@ class VirtualPageTableModel(QAbstractTableModel):
 
     def set_fids(self, fids: list[int]) -> None:
         self.beginResetModel()
+        self._epoch += 1
         self._all_fids = list(fids)
         self._rebuild_visible_fids()
         self._pages.clear()
@@ -61,6 +64,7 @@ class VirtualPageTableModel(QAbstractTableModel):
 
     def set_selected_only(self, selected_fids: list[int] | None) -> None:
         self.beginResetModel()
+        self._epoch += 1
         self._selected_only_fids = list(selected_fids) if selected_fids is not None else None
         self._rebuild_visible_fids()
         self._pages.clear()
@@ -77,6 +81,7 @@ class VirtualPageTableModel(QAbstractTableModel):
 
     def invalidate_cache(self) -> None:
         self.beginResetModel()
+        self._epoch += 1
         self._pages.clear()
         self._pending_pages.clear()
         self.endResetModel()
@@ -122,8 +127,11 @@ class VirtualPageTableModel(QAbstractTableModel):
         fids_slice = self._visible_fids[start:end]
         self._pending_pages.add(page_idx)
         lname = self.layer_info.name
+        req_epoch = self._epoch
 
         def _on_ok(page: FeaturePage) -> None:
+            if req_epoch != self._epoch:
+                return
             self._pending_pages.discard(page_idx)
             self._pages[page_idx] = page
             self._pages.move_to_end(page_idx)
@@ -219,10 +227,12 @@ class VirtualPageTableModel(QAbstractTableModel):
         if role != Qt.ItemDataRole.EditRole or not index.isValid():
             return False
         row, col = index.row(), index.column()
+        fspec = self.layer_info.fields[col]
+        if fspec.is_system or is_system_field(fspec.name) or fspec.field_type.value == "BLOB":
+            return False
         fid, row_vals = self._get_cached_row(row)
         if row_vals is None:
             return False
-        fspec = self.layer_info.fields[col]
         self._edit_session.set_cell(fid, fspec.name, row_vals[col], value)
         self.dataChanged.emit(index, index)
         return True

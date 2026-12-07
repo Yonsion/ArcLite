@@ -122,7 +122,20 @@ class AttrTableView(QWidget):
             self._syncing_selection = False
 
     def _on_selected_only_toggled(self, checked: bool) -> None:
-        self.model.set_selected_only(sorted(self._last_selected_fids) if checked else None)
+        self._syncing_selection = True
+        try:
+            self.model.set_selected_only(sorted(self._last_selected_fids) if checked else None)
+            if self._last_selected_fids:
+                sel_model = self.table.selectionModel()
+                for fid in sorted(self._last_selected_fids):
+                    row = self.model.row_for_fid(fid)
+                    if row is not None:
+                        sel_model.select(
+                            self.model.index(row, 0),
+                            QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+                        )
+        finally:
+            self._syncing_selection = False
 
     def _on_selection_changed(self) -> None:
         if self._syncing_selection:
@@ -162,8 +175,10 @@ class AttrTableView(QWidget):
         act_copy = menu.addAction("复制单元格文本")
         act_copy.triggered.connect(lambda: QApplication.clipboard().setText(str(self.model.data(idx) or "")))
         if self._edit_session.is_active:
-            act_null = menu.addAction("设为 NULL")
-            act_null.triggered.connect(lambda: self.model.setData(idx, None))
+            fspec = self._layer_info.fields[idx.column()]
+            if not fspec.is_system and fspec.field_type.value != "BLOB":
+                act_null = menu.addAction("设为 NULL")
+                act_null.triggered.connect(lambda: self.model.setData(idx, None))
             if self._layer_info.capabilities.delete_features and self._last_selected_fids:
                 act_del = menu.addAction(f"标记删除选中行 ({len(self._last_selected_fids)})")
                 act_del.triggered.connect(self._mark_selected_deleted)

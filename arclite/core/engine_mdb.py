@@ -363,10 +363,11 @@ class MdbEngine(BaseGeoEngine):
             return (oid, attrs, wkb, had_curves)
 
         if fids is not None:
-            for i in range(0, len(fids), batch_size):
+            chunk_size = min(batch_size, 500)
+            for i in range(0, len(fids), chunk_size):
                 if token is not None:
                     token.check()
-                chunk = fids[i : i + chunk_size if False else i + batch_size]
+                chunk = fids[i : i + chunk_size]
                 placeholders = ", ".join("?" for _ in chunk)
                 cur.execute(f"{base_sql} WHERE [{tm.oid_column}] IN ({placeholders})", chunk)
                 yield [_row_to_item(r) for r in cur.fetchall()]

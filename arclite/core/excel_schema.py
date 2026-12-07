@@ -93,8 +93,12 @@ def preview_excel_fields(
         name = str(row[0] or "").strip()
         alias = str(row[1] or "").strip() if len(row) > 1 and row[1] is not None else ""
         raw_type = str(row[2] or "Text").strip() if len(row) > 2 else "Text"
-        width = int(row[3]) if len(row) > 3 and row[3] not in (None, "") else 0
-        precision = int(row[4]) if len(row) > 4 and row[4] not in (None, "") else 0
+        try:
+            width = int(row[3]) if len(row) > 3 and row[3] not in (None, "") else 0
+            precision = int(row[4]) if len(row) > 4 and row[4] not in (None, "") else 0
+        except (ValueError, TypeError):
+            results.append(ExcelImportRow(r_idx, None, "ERROR", "长度或精度必须为有效整数"))
+            continue
         raw_null = str(row[5] or "是").strip().lower() if len(row) > 5 and row[5] is not None else "是"
         nullable = raw_null not in ("否", "false", "0", "n", "no")
         default_val = row[6] if len(row) > 6 and row[6] not in (None, "") else None

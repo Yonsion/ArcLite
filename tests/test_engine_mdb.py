@@ -44,10 +44,17 @@ class FakeCursor:
             if f"FROM [{tbl.upper()}]" in upper or f"FROM {tbl.upper()}" in upper:
                 if "SELECT COUNT(*)" in upper:
                     self._rows = [(len(rows),)]
-                elif "SELECT OBJECTID FROM" in upper or f"SELECT [{self.conn.oid_col.upper()}]" in upper:
+                elif "SELECT OBJECTID FROM" in upper or f"SELECT [{self.conn.oid_col.upper()}]" in upper and ", " not in upper.split("FROM")[0]:
                     self._rows = [(r[0],) for r in rows]
                 else:
-                    self._rows = list(rows)
+                    col_names = [c[0] for c in self.conn.columns.get(tbl, [])]
+                    select_part = sql[: upper.find(" FROM ")].replace("SELECT ", "", 1)
+                    if col_names and "[" in select_part:
+                        wanted = [s.strip().strip("[]") for s in select_part.split(",")]
+                        idx_map = {n.upper(): i for i, n in enumerate(col_names)}
+                        self._rows = [tuple(r[idx_map[w.upper()]] for w in wanted) for r in rows]
+                    else:
+                        self._rows = list(rows)
                 return self
         self._rows = []
         return self
@@ -221,3 +228,30 @@ def test_mdb_commit_edits_rolls_back_on_sql_error(tmp_path: Path):
         with pytest.raises(EngineError):
             eng.commit_edits("宗地", EditBatch(updates={1: {"BZ": "A"}, 2: {"BZ": "B"}}))
     assert conn.rolled_back == 1 and conn.committed == 0
+
+
+def test_mdb_iter_features_chunks_in_clause_under_500_and_no_xml_alias_leak(tmp_path: Path):
+    mdb = tmp_path / "chunk.mdb"
+    mdb.write_bytes(b"dummy")
+    conn = _make_10x_conn()
+    # Replace AliasName on DEFeatureClass with empty tag so only GPFieldInfoEx has AliasName
+    fc_xml_empty_alias = """
+    <DEFeatureClass>
+      <Name>宗地</Name>
+      <AliasName></AliasName>
+      <OIDFieldName>OBJECTID</OIDFieldName>
+      <ShapeFieldName>Shape</ShapeFieldName>
+      <GPFieldInfoExs>
+        <GPFieldInfoEx><Name>DLBM</Name><AliasName>地类编码</AliasName></GPFieldInfoEx>
+      </GPFieldInfoExs>
+    </DEFeatureClass>
+    """
+    conn.tables["GDB_Items"][1] = ("{FC-1}", "宗地", fc_xml_empty_alias)
+    with MdbEngine(str(mdb), "ds_mdb", connection_factory=lambda _: conn) as eng:
+        info = eng.get_layer_info("宗地")
+        assert info.alias == "宗地"  # Must NOT leak field alias "地类编码"
+        conn.executed_sql.clear()
+        list(eng.iter_features("宗地", fids=list(range(1, 1201)), include_geom=False, batch_size=2000))
+        in_queries = [params for sql, params in conn.executed_sql if " IN (" in sql]
+        assert len(in_queries) >= 3 and all(len(p) <= 500 for p in in_queries)
+

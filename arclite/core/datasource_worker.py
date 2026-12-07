@@ -75,6 +75,7 @@ class DataSourceWorker(QThread):
         self._seq = itertools.count()
         self._stopping = False
         self._active_token: CancellationToken | None = None
+        self._init_error: Exception | None = None
 
     def submit(
         self,
@@ -94,6 +95,9 @@ class DataSourceWorker(QThread):
         if on_progress is not None:
             handle.progress.connect(on_progress)
 
+        if self._init_error is not None:
+            handle._mark_failed(self._init_error)
+            return handle
         if self._stopping:
             handle._mark_failed(CancelledError("Worker is shutting down."))
             return handle
@@ -130,6 +134,7 @@ class DataSourceWorker(QThread):
                 finally:
                     self._active_token = None
         except Exception as init_exc:
+            self._init_error = init_exc
             while not self._queue.empty():
                 _, _, payload = self._queue.get_nowait()
                 if payload is not None:

@@ -10,7 +10,7 @@ from typing import Callable, Literal
 from osgeo import gdal, ogr, osr
 
 from arclite.core.engine_base import BaseGeoEngine, CancellationToken
-from arclite.core.engine_ogr import map_logical_to_ogr
+from arclite.core.engine_ogr import _set_ogr_field, map_logical_to_ogr
 from arclite.core.errors import EngineError
 from arclite.core.models import DomainSpec, DomainType, GeometryKind, LayerInfo, LogicalFieldType
 
@@ -156,7 +156,7 @@ def upgrade_engine_to_target(
                         if val is None or val == "<BLOB>":
                             feat.SetFieldNull(fspec.name)
                         else:
-                            feat.SetField(fspec.name, val)
+                            _set_ogr_field(feat, fspec.name, val, fspec)
                     if wkb:
                         geom = ogr.CreateGeometryFromWkb(wkb)
                         if geom is not None:

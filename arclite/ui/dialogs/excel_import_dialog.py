@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -69,7 +70,14 @@ class ExcelImportDialog(QDialog):
 
     def load_file(self, path: Path) -> None:
         self.path_edit.setText(str(path))
-        self._rows = preview_excel_fields(path, self._layer_info.fields, self._layer_info.capabilities)
+        try:
+            self._rows = preview_excel_fields(path, self._layer_info.fields, self._layer_info.capabilities)
+        except Exception as exc:
+            QMessageBox.critical(self, "读取 Excel 失败", f"无法解析模板文件:\n{exc}")
+            self._rows = []
+            self.table.setRowCount(0)
+            self.ok_btn.setEnabled(False)
+            return
         self.table.setRowCount(len(self._rows))
         add_cnt = 0
         skip_cnt = 0

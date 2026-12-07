@@ -87,6 +87,13 @@ def _find_text(elem: ET.Element, tag_name: str) -> str | None:
     return None
 
 
+def _find_direct_text(elem: ET.Element, tag_name: str) -> str | None:
+    for child in elem:
+        if _strip_ns(child.tag) == tag_name and child.text:
+            return child.text.strip()
+    return None
+
+
 def _parse_domain_xml(root: ET.Element) -> DomainSpec | None:
     tag = _strip_ns(root.tag)
     dname = _find_text(root, "DomainName")
@@ -181,20 +188,20 @@ def parse_mdb_metadata(conn: Any) -> MdbMetadata:
                 continue
             tag = _strip_ns(root.tag)
             if "FeatureDataset" in tag:
-                ds_name = _find_text(root, "Name") or nm
+                ds_name = _find_direct_text(root, "Name") or nm
                 if ds_name:
                     uuid_to_ds[uid] = ds_name
                     meta.datasets.setdefault(ds_name, [])
             elif "FeatureClass" in tag or "Table" in tag:
-                tbl_name = _find_text(root, "Name") or nm
+                tbl_name = _find_direct_text(root, "Name") or nm
                 if not tbl_name or is_system_table(tbl_name):
                     continue
-                alias = _find_text(root, "AliasName") or tbl_name
-                oid_col = _find_text(root, "OIDFieldName") or "OBJECTID"
-                geom_col = _find_text(root, "ShapeFieldName")
+                alias = _find_direct_text(root, "AliasName") or tbl_name
+                oid_col = _find_direct_text(root, "OIDFieldName") or "OBJECTID"
+                geom_col = _find_direct_text(root, "ShapeFieldName")
                 tm = MdbTableMeta(name=tbl_name, alias=alias, oid_column=oid_col, geom_column=geom_col)
-                has_z_txt = _find_text(root, "HasZ")
-                has_m_txt = _find_text(root, "HasM")
+                has_z_txt = _find_direct_text(root, "HasZ")
+                has_m_txt = _find_direct_text(root, "HasM")
                 tm.has_z = (has_z_txt or "").lower() == "true"
                 tm.has_m = (has_m_txt or "").lower() == "true"
                 for fi in root.iter():

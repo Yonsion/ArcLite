@@ -95,3 +95,33 @@ def test_geojson_atomic_rewrite_and_failure_preserves_original(sample_geojson: P
         with pytest.raises(Exception):
             eng2.commit_edits("sample", EditBatch(updates={fids2[0]: {"NOTE": "corrupt"}}))
         assert sample_geojson.read_bytes() == before_bytes
+
+
+def test_shp_utf8_150_rows_without_cpg_decodes_cleanly(tmp_path: Path):
+    from osgeo import ogr, osr
+    shp = tmp_path / "utf8_150.shp"
+    drv = ogr.GetDriverByName("ESRI Shapefile")
+    ds = drv.CreateDataSource(str(shp))
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(4326)
+    lyr = ds.CreateLayer("utf8_150", srs, ogr.wkbPoint, options=["ENCODING=UTF-8"])
+    lyr.CreateField(ogr.FieldDefn("NAME", ogr.OFTString))
+    defn = lyr.GetLayerDefn()
+    for i in range(150):
+        f = ogr.Feature(defn)
+        f.SetField("NAME", f"中文地名_{i}")
+        pt = ogr.Geometry(ogr.wkbPoint)
+        pt.AddPoint(114.0, 30.0)
+        f.SetGeometry(pt)
+        lyr.CreateFeature(f)
+    ds = None
+    cpg = tmp_path / "utf8_150.cpg"
+    if cpg.exists():
+        cpg.unlink()
+
+    with OgrEngine(str(shp), "ds_utf8") as eng:
+        fids = eng.query_fids("utf8_150")
+        assert len(fids) == 150
+        page = eng.fetch_page("utf8_150", [fids[0]])
+        assert page.rows[0][1] == "中文地名_0"
+

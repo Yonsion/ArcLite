@@ -44,6 +44,7 @@ class _MockMdbSource(BaseGeoEngine):
             [
                 FieldSpec("OBJECTID", LogicalFieldType.LONG, is_system=True, nullable=False),
                 FieldSpec("DLBM", LogicalFieldType.TEXT, alias="地类编码", width=20, domain_name="DM_DL"),
+                FieldSpec("RQ", LogicalFieldType.DATETIME, alias="日期"),
             ],
             {"DM_DL": self.dom},
             self.caps,
@@ -72,9 +73,10 @@ class _MockMdbSource(BaseGeoEngine):
 
     def iter_features(self, layer_name, where_sql=None, fids=None, include_geom=True, token=None, batch_size=2000):
         if layer_name == "PointsZM":
+            import datetime
             pt_zm = struct.pack("<Idddd", 11, 38500010.0, 3400020.0, 520.5, 12.25)
             dec = decode_esri_shape(pt_zm)
-            yield [(1, [1, "0101"], dec.wkb, dec.had_linearized_curves)]
+            yield [(1, [1, "0101", datetime.datetime(2026, 12, 7, 15, 30, 0)], dec.wkb, dec.had_linearized_curves)]
         else:
             flags = 0x20000000
             blob = bytearray(struct.pack("<I4d2I", 50 | flags, 0.0, 0.0, 10.0, 5.0, 1, 2))
@@ -125,6 +127,11 @@ def test_export_xlsx_csv_utf8sig_geojson_reproject_and_missing_crs_guard(sample_
             coords = coords[0]
         lon, lat = coords[:2]
         assert 70.0 < lon < 140.0 and 15.0 < lat < 55.0
+
+        gpkg_out = tmp_path / "out_zm.gpkg"
+        export_layer_data(eng, "Parcels", gpkg_out, "gpkg", ExportScope.ALL)
+        with OgrEngine(str(gpkg_out), "gpkg_chk") as geng:
+            assert geng.get_layer_info("Parcels").has_z is True
 
         # Standalone table has no CRS -> MissingCrsPolicy.FAIL blocks GeoJSON export
         with pytest.raises(ValidationError):

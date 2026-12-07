@@ -55,7 +55,6 @@ class WorkspaceManager(QObject):
         worker = DataSourceWorker(lambda p=path, d=ds_id: self._create_engine(p, d), self)
         self._workers[ds_id] = worker
         self._paths[ds_id] = path
-        worker.start()
 
         def _on_mount_fail(exc: Exception, d: str = ds_id, p: str = path) -> None:
             self.close_datasource(d)
@@ -67,6 +66,7 @@ class WorkspaceManager(QObject):
             on_finished=lambda cat, d=ds_id: self.datasource_mounted.emit(d, cat),
             on_failed=_on_mount_fail,
         )
+        worker.start()
         return ds_id, handle
 
     def get_worker(self, ds_id: str) -> DataSourceWorker:

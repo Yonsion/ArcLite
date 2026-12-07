@@ -11,9 +11,10 @@ from openpyxl import Workbook
 from osgeo import gdal, ogr, osr
 
 from arclite.core.engine_base import BaseGeoEngine, CancellationToken
-from arclite.core.engine_ogr import map_logical_to_ogr
+from arclite.core.engine_ogr import _set_ogr_field, map_logical_to_ogr
 from arclite.core.errors import EngineError, ValidationError
 from arclite.core.esri_shape_decoder import extract_geometry_info
+from arclite.core.mdb_upgrader import _ogr_geom_type
 from arclite.core.models import GeometryKind, LogicalFieldType
 
 gdal.UseExceptions()
@@ -126,13 +127,16 @@ def export_layer_data(
         raise EngineError(f"无法创建导出文件: {output_path}")
 
     try:
-        gtype = {
-            GeometryKind.NONE: ogr.wkbNone,
-            GeometryKind.POINT: ogr.wkbPoint,
-            GeometryKind.MULTIPOINT: ogr.wkbMultiPoint,
-            GeometryKind.LINESTRING: ogr.wkbLineString,
-            GeometryKind.POLYGON: ogr.wkbPolygon,
-        }.get(info.geometry_kind, ogr.wkbUnknown)
+        if fmt == "gpkg":
+            gtype = _ogr_geom_type(info.geometry_kind, info.has_z, info.has_m)
+        else:
+            gtype = {
+                GeometryKind.NONE: ogr.wkbNone,
+                GeometryKind.POINT: ogr.wkbPoint,
+                GeometryKind.MULTIPOINT: ogr.wkbMultiPoint,
+                GeometryKind.LINESTRING: ogr.wkbLineString,
+                GeometryKind.POLYGON: ogr.wkbPolygon,
+            }.get(info.geometry_kind, ogr.wkbUnknown)
         out_lyr = out_ds.CreateLayer(info.name, out_srs, gtype)
         export_fields = [
             (i, f)
@@ -157,7 +161,7 @@ def export_layer_data(
                     if val is None or val == "<BLOB>":
                         feat.SetFieldNull(fspec.name)
                     else:
-                        feat.SetField(fspec.name, val)
+                        _set_ogr_field(feat, fspec.name, val, fspec)
                 if wkb:
                     geom = ogr.CreateGeometryFromWkb(wkb)
                     if geom is not None:

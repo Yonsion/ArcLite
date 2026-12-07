@@ -35,8 +35,9 @@ def test_excel_export_and_preview_validation(sample_gdb: Path, tmp_path: Path):
     ws.append(["NEW_F", "新字段", "Text", 60, 0, "是", "", ""])
     ws.append(["DLBM", "重复字段", "Text", 20, 0, "是", "", ""])
     ws.append(["123BAD", "非法名", "Long", 0, 0, "是", "", ""])
+    ws.append(["BAD_W", "坏宽度", "Text", "not_a_number", 0, "是", "", ""])
     wb_in.save(import_xlsx)
 
     rows = preview_excel_fields(import_xlsx, info.fields, info.capabilities)
-    assert [r.status for r in rows] == ["ADD", "SKIP_EXISTING", "ERROR"]
+    assert [r.status for r in rows] == ["ADD", "SKIP_EXISTING", "ERROR", "ERROR"]
     assert rows[0].spec is not None and rows[0].spec.name == "NEW_F" and rows[0].spec.width == 60
