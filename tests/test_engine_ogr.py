@@ -1,0 +1,97 @@
+"""Tests for OgrEngine across GDB, GPKG, SHP (GB18030), and atomic GeoJSON."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from arclite.core.engine_ogr import OgrEngine
+from arclite.core.errors import ValidationError
+from arclite.core.models import EditBatch, FieldSpec, LogicalFieldType
+
+
+def test_gdb_catalog_subtypes_aliases_and_domains(sample_gdb: Path):
+    with OgrEngine(str(sample_gdb), "ds1") as eng:
+        cat = eng.get_catalog()
+        assert any(n.kind == "dataset" and n.label == "FD_Base" for n in cat.children)
+        assert any(n.kind == "table" and n.layer_name == "AttrOnly" for n in cat.children)
+        info = eng.get_layer_info("Parcels")
+        assert info.dataset_name == "FD_Base"
+        assert info.has_z is True
+        by_name = {f.name: f for f in info.fields}
+        assert by_name["CODE_S"].field_type == LogicalFieldType.SHORT
+        assert by_name["RATIO_F"].field_type == LogicalFieldType.FLOAT
+        assert by_name["DLBM"].alias == "地类编码"
+        assert by_name["DLBM"].domain_name == "DM_DL"
+        assert "DM_DL" in info.domains and info.domains["DM_DL"].coded_values["0101"] == "水田"
+
+
+def test_gdb_schema_crud_and_attribute_commit(sample_gdb: Path):
+    with OgrEngine(str(sample_gdb), "ds1") as eng:
+        eng.add_fields("Parcels", [FieldSpec("BZ", LogicalFieldType.TEXT, alias="备注", width=80)])
+        eng.alter_field("Parcels", "BZ", FieldSpec("BZ_NEW", LogicalFieldType.TEXT, alias="新备注", width=100))
+        fids = eng.query_fids("Parcels", "DLBM = '0101'")
+        assert len(fids) == 2
+        eng.commit_edits("Parcels", EditBatch(updates={fids[0]: {"BZ_NEW": "已核查"}}, deletes=[fids[1]]))
+
+    with OgrEngine(str(sample_gdb), "ds1") as eng2:
+        info = eng2.get_layer_info("Parcels")
+        names = {f.name: f for f in info.fields}
+        assert "BZ_NEW" in names and names["BZ_NEW"].alias == "新备注"
+        all_fids = eng2.query_fids("Parcels")
+        assert len(all_fids) == 2
+        page = eng2.fetch_page("Parcels", [fids[0]])
+        bz_idx = [i for i, f in enumerate(info.fields) if f.name == "BZ_NEW"][0]
+        assert page.rows[0][bz_idx] == "已核查"
+        with pytest.raises(ValidationError):
+            eng2.delete_fields("Parcels", ["OBJECTID"])
+        eng2.delete_fields("Parcels", ["BZ_NEW"])
+        assert "BZ_NEW" not in {f.name for f in eng2.get_layer_info("Parcels").fields}
+
+
+def test_gpkg_transaction_rollback_on_failure(sample_gpkg: Path):
+    with OgrEngine(str(sample_gpkg), "ds2") as eng:
+        fids = eng.query_fids("Points")
+        # 2nd update targets a non-existent FID to trigger mid-transaction error
+        with pytest.raises(Exception):
+            eng.commit_edits("Points", EditBatch(updates={fids[0]: {"NAME": "CHANGED"}, 999999: {"NAME": "BAD"}}))
+
+    with OgrEngine(str(sample_gpkg), "ds2") as eng2:
+        page = eng2.fetch_page("Points", fids)
+        assert page.rows[0][1] == "P1"
+
+
+def test_shp_gb18030_without_cpg_and_repack_after_delete(sample_shp_gb18030: Path):
+    with OgrEngine(str(sample_shp_gb18030), "ds3") as eng:
+        fids = eng.query_fids("legacy_cn")
+        assert len(fids) == 3
+        page = eng.fetch_page("legacy_cn", fids)
+        assert page.rows[0][1] == "武汉东湖"
+        eng.commit_edits("legacy_cn", EditBatch(deletes=[fids[1]]))
+
+    with OgrEngine(str(sample_shp_gb18030), "ds3") as eng2:
+        fids2 = eng2.query_fids("legacy_cn")
+        assert len(fids2) == 2
+
+
+def test_geojson_atomic_rewrite_and_failure_preserves_original(sample_geojson: Path, monkeypatch):
+    with OgrEngine(str(sample_geojson), "ds4") as eng:
+        fids = eng.query_fids("sample")
+        eng.add_fields("sample", [FieldSpec("NOTE", LogicalFieldType.TEXT, width=30)])
+        eng.commit_edits("sample", EditBatch(updates={fids[0]: {"NOTE": "ok"}}))
+
+    with OgrEngine(str(sample_geojson), "ds4") as eng2:
+        info = eng2.get_layer_info("sample")
+        assert any(f.name == "NOTE" for f in info.fields)
+        before_bytes = sample_geojson.read_bytes()
+
+        def boom_replace(src, dst):
+            raise OSError("simulated atomic replace failure")
+
+        monkeypatch.setattr(os, "replace", boom_replace)
+        fids2 = eng2.query_fids("sample")
+        with pytest.raises(Exception):
+            eng2.commit_edits("sample", EditBatch(updates={fids2[0]: {"NOTE": "corrupt"}}))
+        assert sample_geojson.read_bytes() == before_bytes
