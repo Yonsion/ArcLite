@@ -1,0 +1,12 @@
+[project]
+name = "arclite"
+version = "1.0.0"
+description = "ArcLite - Standalone zero-ArcGIS GIS database viewer and editor"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+addopts = "-ra"
