@@ -37,6 +37,8 @@ class CatalogTreeWidget(QTreeWidget):
     layer_activated = Signal(str, str)          # (ds_id, layer_name)
     upgrade_requested = Signal(str)             # (ds_id)
     export_schema_requested = Signal(str, str)  # (ds_id, layer_name)
+    reproject_layer_requested = Signal(str, str)       # (ds_id, layer_name)
+    reproject_datasource_requested = Signal(str)       # (ds_id)
     refresh_requested = Signal(str)             # (ds_id)
     close_datasource_requested = Signal(str)    # (ds_id)
 
@@ -123,13 +125,18 @@ class CatalogTreeWidget(QTreeWidget):
         menu = QMenu(self)
         if kind in ("layer", "table") and layer_name:
             act_open = menu.addAction("打开图层/表")
-            act_dict = menu.addAction("导出表结构为 Excel 字典")
             act_open.triggered.connect(lambda: self.layer_activated.emit(ds_id, layer_name))
+            if kind == "layer":
+                act_reproj = menu.addAction("坐标系转化...")
+                act_reproj.triggered.connect(lambda: self.reproject_layer_requested.emit(ds_id, layer_name))
+            act_dict = menu.addAction("导出表结构为 Excel 字典")
             act_dict.triggered.connect(lambda: self.export_schema_requested.emit(ds_id, layer_name))
         elif kind == "datasource":
+            act_reproj_all = menu.addAction("批量坐标系转化...")
             act_up = menu.addAction("无损升级/转换整库为 GDB/GPKG...")
             act_ref = menu.addAction("刷新目录")
             act_cls = menu.addAction("移除数据源")
+            act_reproj_all.triggered.connect(lambda: self.reproject_datasource_requested.emit(ds_id))
             act_up.triggered.connect(lambda: self.upgrade_requested.emit(ds_id))
             act_ref.triggered.connect(lambda: self.refresh_requested.emit(ds_id))
             act_cls.triggered.connect(lambda: self.close_datasource_requested.emit(ds_id))

@@ -15,17 +15,21 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QTabWidget,
     QWidget,
 )
 
 from arclite.core.datasource_worker import TaskPriority
+from arclite.core.errors import CancelledError
 from arclite.core.excel_schema import export_schema_to_excel
 from arclite.core.mdb_upgrader import upgrade_engine_to_target
-from arclite.core.models import CatalogNode, LayerInfo
-from arclite.core.tool_registry import ToolRegistry
+from arclite.core.models import CatalogNode, CrsInfo, GeometryKind, LayerInfo
+from arclite.core.reprojector import ReprojectReport, reproject_datasource, reproject_layer
+from arclite.core.tool_registry import LayerToolContext, ToolRegistry, ToolSpec
 from arclite.core.workspace_manager import WorkspaceManager
 from arclite.ui.catalog_tree import CatalogTreeWidget
+from arclite.ui.dialogs.reproject_dialog import ReprojectDialog
 from arclite.ui.dialogs.upgrade_dialog import UpgradeDialog
 from arclite.ui.layer_tab import LayerTabWidget
 from arclite.ui.log_console import LogConsoleWidget
@@ -49,6 +53,15 @@ class MainWindow(QMainWindow):
         self.settings = settings or AppSettings.load()
         self.workspace_manager = WorkspaceManager(self)
         self.tool_registry = ToolRegistry()
+        self.tool_registry.register(
+            ToolSpec(
+                tool_id="reproject_layer",
+                title="坐标系转化...",
+                icon_name="reproject",
+                callback=self._on_reproject_tool,
+                requires_geometry=True,
+            )
+        )
         self._open_tabs: dict[tuple[str, str], LayerTabWidget] = {}
 
         self.setWindowTitle("ArcLite - 轻量地理数据台")
@@ -112,6 +125,14 @@ class MainWindow(QMainWindow):
         menu_view.addAction(self.catalog_dock.toggleViewAction())
         menu_view.addAction(self.log_dock.toggleViewAction())
 
+        menu_tools = self.menuBar().addMenu("工具(&T)")
+        self.act_reproject_layer = QAction(svg_icon("reproject"), "当前图层坐标系转化...", self)
+        self.act_reproject_layer.triggered.connect(self._reproject_current_tab)
+        self.act_reproject_ds = QAction(svg_icon("reproject"), "整库批量坐标系转化...", self)
+        self.act_reproject_ds.triggered.connect(self._reproject_current_or_selected_datasource)
+        menu_tools.addAction(self.act_reproject_layer)
+        menu_tools.addAction(self.act_reproject_ds)
+
         tb = self.addToolBar("主工具栏")
         tb.setMovable(False)
         tb.addAction(act_open_gdb)
@@ -131,6 +152,8 @@ class MainWindow(QMainWindow):
         self.catalog_tree.layer_activated.connect(self.open_layer_tab)
         self.catalog_tree.upgrade_requested.connect(self._open_upgrade_dialog)
         self.catalog_tree.export_schema_requested.connect(self._export_schema_from_tree)
+        self.catalog_tree.reproject_layer_requested.connect(self._open_reproject_layer_dialog)
+        self.catalog_tree.reproject_datasource_requested.connect(self._open_reproject_datasource_dialog)
         self.catalog_tree.refresh_requested.connect(self._refresh_datasource)
         self.catalog_tree.close_datasource_requested.connect(self._close_datasource)
 
@@ -335,6 +358,310 @@ class MainWindow(QMainWindow):
         if report.warnings:
             msg += "\n警告:\n" + "\n".join(report.warnings[:5])
         ans = QMessageBox.question(self, "升级成功", msg + "\n\n是否立即在目录树中打开新数据库？")
+        if ans == QMessageBox.StandardButton.Yes:
+            self.open_path(str(report.target_path))
+
+    def _collect_workspace_layer_crs(self) -> list[tuple[str, CrsInfo]]:
+        """收集当前已打开图层标签页中带有效坐标系的图层清单。
+
+        返回：
+            list[tuple[str, CrsInfo]]: `(图层名称, CrsInfo)` 列表，用于坐标系选择器快速复用。
+        """
+        items: list[tuple[str, CrsInfo]] = []
+        for tab in self._open_tabs.values():
+            if tab.layer_info.crs is not None:
+                items.append((tab.layer_info.name, tab.layer_info.crs))
+        return items
+
+    def _on_reproject_tool(self, ctx: LayerToolContext) -> None:
+        """响应图层工具栏中注册的“坐标系转化...”按钮点击事件。
+
+        参数：
+            ctx (LayerToolContext): 当前图层上下文信息。
+
+        返回：
+            None
+        """
+        tab = ctx.parent_widget if isinstance(ctx.parent_widget, LayerTabWidget) else None
+        self._open_reproject_layer_dialog(ctx.datasource_id, ctx.layer_name, tab=tab)
+
+    def _reproject_current_tab(self) -> None:
+        """从顶部工具菜单触发当前激活图层标签页的坐标系转化。
+
+        返回：
+            None
+        """
+        w = self.tab_widget.currentWidget()
+        if not isinstance(w, LayerTabWidget):
+            QMessageBox.information(self, "提示", "请先打开一个空间图层标签页。")
+            return
+        if w.layer_info.geometry_kind == GeometryKind.NONE:
+            QMessageBox.information(self, "提示", "当前标签页为纯属性表，无空间几何可转化。")
+            return
+        self._open_reproject_layer_dialog(w.ds_id, w.layer_info.name, tab=w)
+
+    def _reproject_current_or_selected_datasource(self) -> None:
+        """从顶部工具菜单触发整库批量坐标系转化。
+
+        返回：
+            None
+        """
+        ds_id: str | None = None
+        curr_item = self.catalog_tree.currentItem()
+        if curr_item is not None:
+            data = curr_item.data(0, Qt.ItemDataRole.UserRole)
+            if data and len(data) >= 2:
+                ds_id = data[1]
+        if ds_id is None:
+            w = self.tab_widget.currentWidget()
+            if isinstance(w, LayerTabWidget):
+                ds_id = w.ds_id
+        if ds_id is None:
+            ids = self.workspace_manager.list_datasources()
+            ds_id = ids[0] if ids else None
+        if ds_id is None:
+            QMessageBox.information(self, "提示", "请先打开至少一个数据源。")
+            return
+        self._open_reproject_datasource_dialog(ds_id)
+
+    def _open_reproject_layer_dialog(
+        self,
+        ds_id: str,
+        layer_name: str,
+        tab: LayerTabWidget | None = None,
+    ) -> None:
+        """异步获取图层信息并弹出单图层坐标系转化配置窗口。
+
+        参数：
+            ds_id (str): 数据源标识。
+            layer_name (str): 图层名称。
+            tab (LayerTabWidget | None): 关联的图层标签页实例（用于读取筛选与选中状态）。
+
+        返回：
+            None
+        """
+        src_path = self.workspace_manager.get_path(ds_id) or ""
+        worker = self.workspace_manager.get_worker(ds_id)
+        active_tab = tab or self._open_tabs.get((ds_id, layer_name))
+
+        def _show_dlg(info: LayerInfo) -> None:
+            if info.geometry_kind == GeometryKind.NONE:
+                QMessageBox.information(self, "提示", f"'{layer_name}' 为纯属性表，无法执行坐标系转化。")
+                return
+            has_filter = bool(active_tab and active_tab._active_where)
+            sel_fids = sorted(active_tab._selected_fids) if active_tab else []
+            where_sql = active_tab._active_where if active_tab else ""
+            dlg = ReprojectDialog(
+                mode="layer",
+                source_path=src_path,
+                layer_info=info,
+                has_filter=has_filter,
+                selected_count=len(sel_fids),
+                recent_crs=self.settings.recent_crs,
+                workspace_layers=self._collect_workspace_layer_crs(),
+                parent=self,
+            )
+            if dlg.exec() != ReprojectDialog.DialogCode.Accepted:
+                return
+            target_crs = dlg.target_crs()
+            if target_crs is None:
+                return
+            self.settings.add_recent_crs(target_crs.name, target_crs.epsg, target_crs.wkt)
+            self.settings.save()
+
+            out_path = dlg.output_path()
+            fmt = dlg.target_format()
+            scope = dlg.selected_scope()
+            src_override = dlg.source_crs_override()
+            datum = dlg.datum_params()
+            ow = dlg.overwrite()
+
+            prog = QProgressDialog(f"正在转化图层 {layer_name}...", "取消", 0, max(1, info.feature_count), self)
+            prog.setWindowTitle("坐标系转化进度")
+            prog.setWindowModality(Qt.WindowModality.WindowModal)
+            prog.setMinimumDuration(0)
+            prog.show()
+
+            def _on_prog(done: int, total: int, msg: str) -> None:
+                prog.setMaximum(max(1, total))
+                prog.setValue(min(done, max(1, total)))
+                prog.setLabelText(msg)
+
+            def _on_done(rep: ReprojectReport) -> None:
+                prog.close()
+                self._show_reproject_report(rep)
+
+            def _on_err(exc: Exception) -> None:
+                prog.close()
+                if isinstance(exc, CancelledError):
+                    _LOG.info("已取消图层 '%s' 的坐标系转化任务。", layer_name)
+                    return
+                QMessageBox.critical(self, "坐标系转化失败", str(exc))
+
+            handle = worker.submit(
+                lambda eng, tok, cb: reproject_layer(
+                    eng,
+                    layer_name,
+                    target_crs,
+                    out_path,
+                    fmt,
+                    scope=scope,
+                    where_sql=where_sql,
+                    selected_fids=sel_fids,
+                    source_crs_override=src_override,
+                    datum_params=datum,
+                    overwrite=ow,
+                    progress_cb=cb,
+                    token=tok,
+                ),
+                TaskPriority.LOW,
+                on_finished=_on_done,
+                on_failed=_on_err,
+                on_progress=_on_prog,
+            )
+            prog.canceled.connect(handle.cancel)
+
+        worker.submit(
+            lambda eng, tok, ln=layer_name: eng.get_layer_info(ln),
+            TaskPriority.HIGH,
+            on_finished=_show_dlg,
+            on_failed=lambda exc: QMessageBox.critical(self, "读取图层信息失败", str(exc)),
+        )
+
+    def _open_reproject_datasource_dialog(self, ds_id: str) -> None:
+        """异步收集数据源内全部图层信息并弹出整库批量坐标系转化配置窗口。
+
+        参数：
+            ds_id (str): 数据源标识。
+
+        返回：
+            None
+        """
+        src_path = self.workspace_manager.get_path(ds_id) or ""
+        worker = self.workspace_manager.get_worker(ds_id)
+
+        def _collect_infos(eng, tok) -> list[LayerInfo]:
+            cat = eng.get_catalog()
+            names: list[str] = []
+
+            def _walk(node: CatalogNode) -> None:
+                if node.layer_name:
+                    names.append(node.layer_name)
+                for ch in node.children:
+                    _walk(ch)
+
+            _walk(cat)
+            return [eng.get_layer_info(ln) for ln in names]
+
+        def _show_dlg(infos: list[LayerInfo]) -> None:
+            if not infos:
+                QMessageBox.information(self, "提示", "该数据源中没有可处理的图层或表。")
+                return
+            dlg = ReprojectDialog(
+                mode="datasource",
+                source_path=src_path,
+                layer_infos=infos,
+                recent_crs=self.settings.recent_crs,
+                workspace_layers=self._collect_workspace_layer_crs(),
+                parent=self,
+            )
+            if dlg.exec() != ReprojectDialog.DialogCode.Accepted:
+                return
+            target_crs = dlg.target_crs()
+            if target_crs is None:
+                return
+            self.settings.add_recent_crs(target_crs.name, target_crs.epsg, target_crs.wkt)
+            self.settings.save()
+
+            sel_layers = dlg.selected_layers()
+            out_path = dlg.output_path()
+            fmt = dlg.target_format()
+            if fmt not in ("gdb", "gpkg"):
+                fmt = "gdb"
+            miss_mode = dlg.missing_crs_mode()
+            def_src = dlg.default_source_crs()
+            ov_all = dlg.source_crs_override()
+            datum = dlg.datum_params()
+            ow = dlg.overwrite()
+
+            prog = QProgressDialog("正在批量转化坐标系...", "取消", 0, max(1, len(sel_layers)), self)
+            prog.setWindowTitle("批量坐标系转化进度")
+            prog.setWindowModality(Qt.WindowModality.WindowModal)
+            prog.setMinimumDuration(0)
+            prog.show()
+
+            def _on_prog(done: int, total: int, msg: str) -> None:
+                prog.setMaximum(max(1, total))
+                prog.setValue(min(done, max(1, total)))
+                prog.setLabelText(msg)
+
+            def _on_done(rep: ReprojectReport) -> None:
+                prog.close()
+                self._show_reproject_report(rep)
+
+            def _on_err(exc: Exception) -> None:
+                prog.close()
+                if isinstance(exc, CancelledError):
+                    _LOG.info("已取消整库批量坐标系转化任务。")
+                    return
+                QMessageBox.critical(self, "批量坐标系转化失败", str(exc))
+
+            handle = worker.submit(
+                lambda eng, tok, cb: reproject_datasource(
+                    eng,
+                    sel_layers,
+                    target_crs,
+                    out_path,
+                    target_format=fmt,
+                    overwrite=ow,
+                    missing_crs_mode=miss_mode,
+                    default_source_crs=def_src,
+                    override_all_source_crs=ov_all,
+                    datum_params=datum,
+                    progress_cb=cb,
+                    token=tok,
+                ),
+                TaskPriority.LOW,
+                on_finished=_on_done,
+                on_failed=_on_err,
+                on_progress=_on_prog,
+            )
+            prog.canceled.connect(handle.cancel)
+
+        worker.submit(
+            _collect_infos,
+            TaskPriority.HIGH,
+            on_finished=_show_dlg,
+            on_failed=lambda exc: QMessageBox.critical(self, "收集数据源图层失败", str(exc)),
+        )
+
+    def _show_reproject_report(self, report: ReprojectReport) -> None:
+        """展示坐标系转化结果汇总报告并询问是否打开新输出。
+
+        参数：
+            report (ReprojectReport): 转换结果统计报告。
+
+        返回：
+            None
+        """
+        lines = [
+            f"输出路径: {report.target_path}",
+            f"重投影图层: {report.layers_reprojected} 个，原样复制: {report.layers_copied_as_is} 个，跳过图层: {report.layers_skipped} 个",
+            f"成功转换要素: {report.total_features} 条，跳过异常要素: {report.skipped_features} 条",
+        ]
+        if report.domains_migrated:
+            lines.append(f"迁移值域: {report.domains_migrated} 个")
+        if report.linearized_curve_counts:
+            lines.append(f"曲线离散化图层: {report.linearized_curve_counts}")
+        if report.warnings:
+            lines.append("\n告警信息（最多展示 8 条）:")
+            lines.extend(f"- {w}" for w in report.warnings[:8])
+
+        ans = QMessageBox.question(
+            self,
+            "坐标系转化完成",
+            "\n".join(lines) + "\n\n是否立即在目录树中打开新输出文件？",
+        )
         if ans == QMessageBox.StandardButton.Yes:
             self.open_path(str(report.target_path))
 

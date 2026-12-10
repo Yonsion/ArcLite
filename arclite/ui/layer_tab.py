@@ -37,6 +37,7 @@ from arclite.ui.dialogs.field_dialog import FieldDialog
 from arclite.ui.dialogs.style_label_dialog import StyleLabelDialog
 from arclite.ui.map_canvas import VectorCanvasWidget
 from arclite.ui.schema_editor_view import SchemaEditorView
+from arclite.ui.theme import svg_icon
 from arclite.utils.logger import get_logger
 
 _LOG = get_logger("arclite.ui.layer_tab")
@@ -123,13 +124,17 @@ class LayerTabWidget(QWidget):
         for w in (self.btn_edit, self.btn_save, self.btn_revert, self.btn_export):
             top_bar.addWidget(w)
 
+        self._tool_buttons: dict[str, QPushButton] = {}
         for spec in self._tool_registry.list_tools():
             if spec.requires_geometry and not self._has_geometry:
                 continue
             tb = QPushButton(spec.title)
+            if spec.icon_name:
+                tb.setIcon(svg_icon(spec.icon_name))
             tb.clicked.connect(
                 lambda _=False, s=spec: s.callback(LayerToolContext(self.ds_id, self.layer_info.name, self))
             )
+            self._tool_buttons[spec.tool_id] = tb
             top_bar.addWidget(tb)
 
         top_bar.addStretch()
