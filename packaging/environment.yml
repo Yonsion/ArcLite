@@ -3,6 +3,7 @@ channels:
   - conda-forge
 dependencies:
   - python=3.11
+  - libblas=*=*openblas
   - gdal>=3.8
   - shapely>=2.0
   - pyodbc>=5.0

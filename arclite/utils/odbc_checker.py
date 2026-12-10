@@ -22,9 +22,29 @@ def is_access_driver_ready() -> bool:
 
 
 def find_redist_installer() -> Path | None:
-    """Locate bundled accessdatabaseengine_X64.exe next to executable or project root."""
-    base = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path.cwd()
-    candidate = base / "redist" / "accessdatabaseengine_X64.exe"
+    """查找随程序附带的 64 位 Access 驱动安装包（兼容目录版与单文件便携版）。
+
+    用法：
+        在冻结（PyInstaller）环境下，优先查找可执行文件同级目录的
+        ``redist/accessdatabaseengine_X64.exe``，若不存在则回退查找单文件解压目录
+        ``sys._MEIPASS/redist/accessdatabaseengine_X64.exe``；开发环境下查找当前工作目录。
+
+    参数：
+        无。
+
+    返回：
+        Path | None: 找到的安装包绝对路径；若未随包附带则返回 None。
+    """
+    if getattr(sys, "frozen", False):
+        candidates = [Path(sys.executable).parent / "redist" / "accessdatabaseengine_X64.exe"]
+        meipass = getattr(sys, "_MEIPASS", None)
+        if meipass:
+            candidates.append(Path(meipass) / "redist" / "accessdatabaseengine_X64.exe")
+        for candidate in candidates:
+            if candidate.exists():
+                return candidate
+        return None
+    candidate = Path.cwd() / "redist" / "accessdatabaseengine_X64.exe"
     return candidate if candidate.exists() else None
 
 
