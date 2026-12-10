@@ -1,6 +1,6 @@
 # ArcLite — 轻量地理数据台
 
-![Version](https://img.shields.io/badge/version-v1.0.0-blue)
+![Version](https://img.shields.io/badge/version-v1.1.0-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows%20x64-0078D6)
 ![Python](https://img.shields.io/badge/python-3.11-3776AB)
 ![Stack](https://img.shields.io/badge/GUI-PySide6%20%2B%20GDAL%203.13-2EA44F)
@@ -60,7 +60,7 @@
 
 ### 方式一：下载便携运行包（推荐，免配置）
 
-1. 前往本仓库 [Releases](https://github.com/Yonsion/ArcLite/releases) 页面下载单文件便携版 `ArcLite.exe`（或完整目录包 `ArcLite-v1.0.0-win-x64.zip`）。
+1. 前往本仓库 [Releases](https://github.com/Yonsion/ArcLite/releases) 页面下载单文件便携版 `ArcLite.exe`（或完整目录包 `ArcLite-v1.1.0-win-x64.zip`）。
 2. 双击 `ArcLite.exe` 即可直接运行（无需解压或安装；也可将 `.gdb` / `.gpkg` / `.shp` / `.mdb` 路径作为命令行参数传入直接打开）。
 3. **如需读写 `.mdb` 文件**：若系统尚未安装 64 位 Access ODBC 驱动，首次打开 `.mdb` 时软件会自动检测并提示安装；若使用单文件版且需离线引导安装，可在 `ArcLite.exe` 同级目录放置 `redist\accessdatabaseengine_X64.exe`（或使用内嵌驱动构建版本）。
 
@@ -109,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -OneFile
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -SkipInstaller
 ```
 
-- **构建 Windows 安装包 (`release\ArcLite_Setup_v1.0.exe`)**：需本机安装 Inno Setup 6（`iscc` 在 `PATH` 中），然后运行：
+- **构建 Windows 安装包 (`release\ArcLite_Setup_v1.1.exe`)**：需本机安装 Inno Setup 6（`iscc` 在 `PATH` 中），然后运行：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1

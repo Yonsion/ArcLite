@@ -1,10 +1,10 @@
 [Setup]
 AppName=ArcLite 轻量地理数据台
-AppVersion=1.0.0
+AppVersion=1.1.0
 DefaultDirName={autopf}\ArcLite
 DefaultGroupName=ArcLite
 OutputDir=..\release
-OutputBaseFilename=ArcLite_Setup_v1.0
+OutputBaseFilename=ArcLite_Setup_v1.1
 Compression=lzma2/max
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible

@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -OneFile -BundleRed
 powershell -ExecutionPolicy Bypass -File packaging\build.ps1 -SkipInstaller
 ```
 
-## 4. Build Windows Installer (`release\ArcLite_Setup_v1.0.exe`)
+## 4. Build Windows Installer (`release\ArcLite_Setup_v1.1.exe`)
 
 1. Download Microsoft's free **Microsoft Access Database Engine 2016 Redistributable (64-bit)** (`accessdatabaseengine_X64.exe`) and place it in `redist\accessdatabaseengine_X64.exe`.
 2. Install **Inno Setup 6** (`iscc` on PATH).

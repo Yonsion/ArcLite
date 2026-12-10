@@ -95,7 +95,7 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "Inno Setup 编译失败，退出码: $LASTEXITCODE"
             }
-            Write-Host "==> Windows 安装包编译完成：release\ArcLite_Setup_v1.0.exe"
+            Write-Host "==> Windows 安装包编译完成：release\ArcLite_Setup_v1.1.exe"
         }
     }
 } finally {
