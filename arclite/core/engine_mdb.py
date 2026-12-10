@@ -104,20 +104,121 @@ def _logical_to_access_ddl(spec: FieldSpec) -> str:
     raise ValidationError(f"MDB 不支持新增字段类型: {ft.value}")
 
 
-def _build_crs_from_wkt(wkt: str) -> CrsInfo | None:
-    if not wkt:
-        return None
+def _extract_epsg_code(srs: osr.SpatialReference, fallback_wkid: int | None = None) -> int | None:
+    """尽最大努力从已解析的 OSR 空间参考中识别标准 EPSG 编码，绝不抛出异常。
+
+    用法：
+        依次尝试读取现有权威码、对副本执行 AutoIdentifyEPSG、调用 FindMatches 匹配，
+        以及验证并回退使用 XML 中提供的 WKID；任意步骤失败均静默降级，确保不影响坐标系本身。
+
+    参数：
+        srs (osr.SpatialReference): 已成功导入 WKT 或 EPSG 的空间参考对象。
+        fallback_wkid (int | None): 可选的 Esri WKID / LatestWKID 兜底编码。
+
+    返回：
+        int | None: 识别出的标准 EPSG 整数编码；若为地方独立坐标系等无匹配项则返回 None。
+    """
     try:
-        srs = osr.SpatialReference()
-        srs.ImportFromWkt(wkt)
-        srs.AutoIdentifyEPSG()
+        auth = (srs.GetAuthorityName(None) or "").upper()
         code = srs.GetAuthorityCode(None)
+        if code and code.isdigit() and (not auth or auth == "EPSG"):
+            return int(code)
+    except Exception:
+        pass
+
+    # 独立捕获 AutoIdentifyEPSG，防止在 gdal.UseExceptions() 模式下因无法识别 EPSG 而抛出异常
+    try:
+        srs_copy = srs.Clone()
+        if srs_copy is not None:
+            srs_copy.AutoIdentifyEPSG()
+            auth = (srs_copy.GetAuthorityName(None) or "").upper()
+            code = srs_copy.GetAuthorityCode(None)
+            if code and code.isdigit() and (not auth or auth == "EPSG"):
+                return int(code)
+    except Exception:
+        pass
+
+    # 使用 PROJ/GDAL FindMatches 匹配不含 AUTHORITY 的 Esri WKT（如 CGCS2000 3度带高斯投影）
+    try:
+        matches = srs.FindMatches() or []
+        epsg_candidates: list[tuple[int, int]] = []
+        for match_srs, confidence in matches:
+            auth = (match_srs.GetAuthorityName(None) or "").upper()
+            code = match_srs.GetAuthorityCode(None)
+            if auth == "EPSG" and code and code.isdigit():
+                epsg_candidates.append((int(confidence), int(code)))
+        if epsg_candidates:
+            epsg_candidates.sort(key=lambda item: item[0], reverse=True)
+            best_conf, best_code = epsg_candidates[0]
+            if best_conf >= 70 or (len(epsg_candidates) == 1 and best_conf >= 50):
+                return best_code
+    except Exception:
+        pass
+
+    # 兜底验证 XML 中的 WKID 是否为有效的标准 EPSG 编码
+    if fallback_wkid is not None and fallback_wkid > 0:
+        try:
+            probe = osr.SpatialReference()
+            if probe.ImportFromEPSG(int(fallback_wkid)) == 0:
+                return int(fallback_wkid)
+        except Exception:
+            pass
+
+    return None
+
+
+def _build_crs_from_wkt(wkt: str, wkid: int | None = None) -> CrsInfo | None:
+    """根据 WKT 文本与可选 WKID 构建图层坐标系信息。
+
+    用法：
+        优先解析 WKT（兼容标准 WKT 与 Esri WKT），若 WKT 为空但提供 WKID 则尝试按 EPSG 导入；
+        EPSG 编码识别失败时仍保留完整坐标系名称、WKT 与投影属性，不会误返 None。
+
+    参数：
+        wkt (str): 空间参考 WKT 文本。
+        wkid (int | None): 可选的 Esri WKID / EPSG 编码。
+
+    返回：
+        CrsInfo | None: 解析成功返回 CrsInfo 对象，无有效空间参考或解析失败时返回 None。
+    """
+    cleaned_wkt = (wkt or "").strip()
+    if not cleaned_wkt and not wkid:
+        return None
+
+    srs = osr.SpatialReference()
+    imported = False
+    if cleaned_wkt:
+        try:
+            if srs.ImportFromWkt(cleaned_wkt) == 0:
+                imported = True
+        except Exception:
+            imported = False
+        if not imported:
+            try:
+                if srs.ImportFromESRI([cleaned_wkt]) == 0:
+                    imported = True
+            except Exception:
+                imported = False
+
+    if not imported and wkid is not None and wkid > 0:
+        try:
+            if srs.ImportFromEPSG(int(wkid)) == 0:
+                imported = True
+        except Exception:
+            imported = False
+
+    if not imported:
+        return None
+
+    try:
+        epsg = _extract_epsg_code(srs, fallback_wkid=wkid)
         is_proj = bool(srs.IsProjected())
         unit = srs.GetLinearUnitsName() if is_proj else srs.GetAngularUnitsName()
+        final_wkt = cleaned_wkt or (srs.ExportToWkt() or "")
         return CrsInfo(
             name=srs.GetName() or "Unknown CRS",
-            epsg=int(code) if code and code.isdigit() else None,
-            wkt=wkt,
+            epsg=epsg,
+            wkt=final_wkt,
             is_projected=is_proj,
             unit_name=unit or "",
         )
@@ -260,7 +361,7 @@ class MdbEngine(BaseGeoEngine):
             fid_column=tm.oid_column,
             geom_column=tm.geom_column,
             extent=tm.extent,
-            crs=_build_crs_from_wkt(tm.sr_wkt),
+            crs=_build_crs_from_wkt(tm.sr_wkt, tm.sr_wkid),
             fields=fields,
             domains=referenced_domains,
             capabilities=MDB_CAPABILITIES,

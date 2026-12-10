@@ -259,3 +259,132 @@ def test_mdb_iter_features_chunks_in_clause_under_500_and_no_xml_alias_leak(tmp_
         in_queries = [params for sql, params in conn.executed_sql if " IN (" in sql]
         assert len(in_queries) >= 3 and all(len(p) <= 500 for p in in_queries)
 
+
+def test_mdb_crs_parses_esri_wkt_under_osr_exceptions(tmp_path: Path):
+    """验证在开启 GDAL/OSR 异常模式时，不含 AUTHORITY 的 Esri WKT 仍能正确解析坐标系与 EPSG。
+
+    用法：
+        模拟 ArcLite 运行时全局开启异常模式，读取仅在 GDB_SpatialRefs 中存在
+        CGCS2000 3 度带 Esri WKT 的 MDB 图层，确认不会因 AutoIdentifyEPSG 抛异常而丢失坐标系。
+
+    参数：
+        tmp_path (Path): pytest 提供的临时目录路径。
+
+    返回：
+        None
+    """
+    from osgeo import gdal, osr
+
+    # 模拟 GDAL 3.8+ / 3.13 在调用 gdal.UseExceptions() 后 OSR 同步抛出异常的运行行为
+    gdal.UseExceptions()
+    osr.UseExceptions()
+
+    cgcs2000_esri_wkt = (
+        'PROJCS["CGCS2000_3_Degree_GK_Zone_37",'
+        'GEOGCS["GCS_China_Geodetic_Coordinate_System_2000",'
+        'DATUM["D_China_2000",SPHEROID["CGCS2000",6378137.0,298.257222101]],'
+        'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],'
+        'PROJECTION["Gauss_Kruger"],'
+        'PARAMETER["False_Easting",37500000.0],'
+        'PARAMETER["False_Northing",0.0],'
+        'PARAMETER["Central_Meridian",111.0],'
+        'PARAMETER["Scale_Factor",1.0],'
+        'PARAMETER["Latitude_Of_Origin",0.0],'
+        'UNIT["Meter",1.0]]'
+    )
+    mdb = tmp_path / "cgcs2000.mdb"
+    mdb.write_bytes(b"dummy")
+    conn = _make_10x_conn()
+    conn.tables["GDB_SpatialRefs"] = [(1, cgcs2000_esri_wkt)]
+
+    with MdbEngine(str(mdb), "ds_mdb", connection_factory=lambda _: conn) as eng:
+        info = eng.get_layer_info("宗地")
+        assert info.crs is not None
+        assert "CGCS2000" in info.crs.name
+        assert info.crs.is_projected is True
+        assert info.crs.epsg == 4525
+        assert info.crs.wkt
+
+
+def test_mdb_crs_parses_10x_xml_spatial_reference_and_local_crs(tmp_path: Path):
+    """验证 ArcGIS 10.x GDB_Items XML 空间参考提取以及无 EPSG 地方独立坐标系的容错保留。
+
+    用法：
+        测试两条路径：
+        1. GDB_SpatialRefs 缺失时，从 GDB_Items 的 <SpatialReference> XML 读取 WKT 与 WKID；
+        2. 无法匹配任何 EPSG 码的地方独立坐标系，仍保留完整名称、投影标识与 WKT，不返回 None。
+
+    参数：
+        tmp_path (Path): pytest 提供的临时目录路径。
+
+    返回：
+        None
+    """
+    from osgeo import gdal, osr
+
+    gdal.UseExceptions()
+    osr.UseExceptions()
+
+    xml_wkt = (
+        'PROJCS["CGCS2000_3_Degree_GK_Zone_37",'
+        'GEOGCS["GCS_China_Geodetic_Coordinate_System_2000",'
+        'DATUM["D_China_2000",SPHEROID["CGCS2000",6378137.0,298.257222101]],'
+        'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],'
+        'PROJECTION["Gauss_Kruger"],'
+        'PARAMETER["False_Easting",37500000.0],'
+        'PARAMETER["False_Northing",0.0],'
+        'PARAMETER["Central_Meridian",111.0],'
+        'PARAMETER["Scale_Factor",1.0],'
+        'PARAMETER["Latitude_Of_Origin",0.0],'
+        'UNIT["Meter",1.0],AUTHORITY["EPSG",4525]]'
+    )
+    fc_xml_with_sr = f"""
+    <DEFeatureClassInfo>
+      <Name>宗地</Name>
+      <AliasName>宗地图斑</AliasName>
+      <OIDFieldName>OBJECTID</OIDFieldName>
+      <ShapeFieldName>Shape</ShapeFieldName>
+      <SpatialReference>
+        <WKT>{xml_wkt}</WKT>
+        <WKID>4525</WKID>
+        <LatestWKID>4525</LatestWKID>
+      </SpatialReference>
+    </DEFeatureClassInfo>
+    """
+    mdb = tmp_path / "xml_sr.mdb"
+    mdb.write_bytes(b"dummy")
+    conn = _make_10x_conn()
+    conn.tables["GDB_Items"][1] = ("{FC-1}", "宗地", fc_xml_with_sr)
+    # 清空 GDB_SpatialRefs，验证直接从 GDB_Items XML 提取空间参考
+    conn.tables["GDB_SpatialRefs"] = []
+
+    with MdbEngine(str(mdb), "ds_mdb", connection_factory=lambda _: conn) as eng:
+        info = eng.get_layer_info("宗地")
+        assert info.crs is not None
+        assert info.crs.epsg == 4525
+        assert "CGCS2000" in info.crs.name
+
+    # 测试无 EPSG 对应的地方独立坐标系（中央经线 109.5321，非标准分带）
+    local_wkt = (
+        'PROJCS["Local_Custom_TM_109_5321",'
+        'GEOGCS["GCS_China_Geodetic_Coordinate_System_2000",'
+        'DATUM["D_China_2000",SPHEROID["CGCS2000",6378137.0,298.257222101]],'
+        'PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],'
+        'PROJECTION["Gauss_Kruger"],'
+        'PARAMETER["False_Easting",500000.0],'
+        'PARAMETER["False_Northing",0.0],'
+        'PARAMETER["Central_Meridian",109.5321],'
+        'PARAMETER["Scale_Factor",1.0],'
+        'PARAMETER["Latitude_Of_Origin",0.0],'
+        'UNIT["Meter",1.0]]'
+    )
+    conn_local = _make_10x_conn()
+    conn_local.tables["GDB_SpatialRefs"] = [(1, local_wkt)]
+    with MdbEngine(str(mdb), "ds_mdb_local", connection_factory=lambda _: conn_local) as eng:
+        info_local = eng.get_layer_info("宗地")
+        assert info_local.crs is not None
+        assert info_local.crs.name == "Local_Custom_TM_109_5321"
+        assert info_local.crs.epsg is None
+        assert info_local.crs.is_projected is True
+
+

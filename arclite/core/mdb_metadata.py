@@ -30,6 +30,7 @@ class MdbTableMeta:
     extent: tuple[float, float, float, float] | None = None
     sr_id: int | None = None
     sr_wkt: str = ""
+    sr_wkid: int | None = None
     field_aliases: dict[str, str] = field(default_factory=dict)
     field_domains: dict[str, str] = field(default_factory=dict)
     field_nullable: dict[str, bool] = field(default_factory=dict)
@@ -94,6 +95,36 @@ def _find_direct_text(elem: ET.Element, tag_name: str) -> str | None:
     return None
 
 
+def _extract_spatial_reference_xml(root: ET.Element) -> tuple[str, int | None]:
+    """从 ArcGIS 10.x GDB_Items 的 Definition XML 中提取空间参考 WKT 与 WKID。
+
+    用法：
+        传入要素类或要素数据集的 XML 根节点，定位首个 <SpatialReference> 节点并读取
+        <WKT>、<LatestWKID> 与 <WKID>（优先使用 LatestWKID）。
+
+    参数：
+        root (ET.Element): GDB_Items Definition 解析后的 XML 根节点。
+
+    返回：
+        tuple[str, int | None]: 二元组 (wkt, wkid)；若 XML 不含空间参考节点则返回 ("", None)。
+    """
+    for elem in root.iter():
+        if _strip_ns(elem.tag) == "SpatialReference":
+            wkt = _find_direct_text(elem, "WKT") or ""
+            wkid_txt = _find_direct_text(elem, "LatestWKID") or _find_direct_text(elem, "WKID")
+            wkid: int | None = None
+            if wkid_txt:
+                try:
+                    val = int(wkid_txt)
+                    if val > 0:
+                        wkid = val
+                except ValueError:
+                    wkid = None
+            if wkt or wkid is not None:
+                return wkt, wkid
+    return "", None
+
+
 def _parse_domain_xml(root: ET.Element) -> DomainSpec | None:
     tag = _strip_ns(root.tag)
     dname = _find_text(root, "DomainName")
@@ -139,24 +170,45 @@ def _load_spatial_refs(conn: Any, table_set_upper: dict[str, str]) -> dict[int, 
 
 
 def _apply_geom_columns(conn: Any, table_set_upper: dict[str, str], meta: MdbMetadata, sr_map: dict[int, str]) -> None:
+    """将 GDB_GeomColumns 与 GDB_SpatialRefs 中的几何列、范围及坐标系信息合并到表元数据。
+
+    用法：
+        在解析完 GDB_Items（10.x）或 GDB_ObjectClasses（9.x）后调用，补全每个空间表的几何字段、
+        几何类型、外包框和空间参考（若 XML 尚未提供 WKT，则使用 GDB_SpatialRefs.SRTEXT）。
+
+    参数：
+        conn (Any): DB-API 数据库连接对象。
+        table_set_upper (dict[str, str]): 大写表名到原始表名的映射。
+        meta (MdbMetadata): 待补全的 MDB 元数据聚合对象。
+        sr_map (dict[int, str]): SRID 到 SRTEXT 的空间参考字典。
+
+    返回：
+        None
+    """
     if "GDB_GEOMCOLUMNS" not in table_set_upper:
         return
     tname = table_set_upper["GDB_GEOMCOLUMNS"]
+    table_key_upper = {k.upper(): k for k in meta.tables}
     cur = conn.cursor()
     try:
         cur.execute(f"SELECT TableName, FieldName, ShapeType, SRID, ExtentLeft, ExtentBottom, ExtentRight, ExtentTop FROM [{tname}]")
         for row in cur.fetchall():
-            tbl = str(row[0])
-            if is_system_table(tbl):
+            raw_tbl = str(row[0])
+            if is_system_table(raw_tbl):
                 continue
+            tbl = table_key_upper.get(raw_tbl.upper(), raw_tbl)
             if tbl not in meta.tables:
                 meta.tables[tbl] = MdbTableMeta(name=tbl, alias=tbl)
+                table_key_upper[tbl.upper()] = tbl
             tm = meta.tables[tbl]
             tm.geom_column = str(row[1]) if row[1] else "Shape"
             tm.geometry_kind = _esri_shape_type_to_kind(row[2])
             if row[3] is not None:
                 tm.sr_id = int(row[3])
-                tm.sr_wkt = sr_map.get(tm.sr_id, "")
+                sr_text = sr_map.get(tm.sr_id, "")
+                # 若 GDB_Items XML 尚未提供更完整的 WKT，则使用 GDB_SpatialRefs.SRTEXT 兜底
+                if sr_text and not tm.sr_wkt:
+                    tm.sr_wkt = sr_text
             if all(v is not None for v in row[4:8]):
                 tm.extent = (float(row[4]), float(row[5]), float(row[6]), float(row[7]))
     except Exception:
@@ -178,6 +230,7 @@ def parse_mdb_metadata(conn: Any) -> MdbMetadata:
         items_tbl = table_set_upper["GDB_ITEMS"]
         uuid_to_ds: dict[str, str] = {}
         uuid_to_table: dict[str, str] = {}
+        ds_sr: dict[str, tuple[str, int | None]] = {}
         cur.execute(f"SELECT UUID, Name, Definition FROM [{items_tbl}]")
         for uuid_val, name_val, def_xml in cur.fetchall():
             uid = str(uuid_val or "")
@@ -194,6 +247,9 @@ def parse_mdb_metadata(conn: Any) -> MdbMetadata:
                 if ds_name:
                     uuid_to_ds[uid] = ds_name
                     meta.datasets.setdefault(ds_name, [])
+                    wkt, wkid = _extract_spatial_reference_xml(root)
+                    if wkt or wkid is not None:
+                        ds_sr[ds_name] = (wkt, wkid)
             elif "FeatureClass" in tag or "Table" in tag:
                 tbl_name = _find_direct_text(root, "Name") or nm
                 if not tbl_name or is_system_table(tbl_name):
@@ -201,7 +257,15 @@ def parse_mdb_metadata(conn: Any) -> MdbMetadata:
                 alias = _find_direct_text(root, "AliasName") or tbl_name
                 oid_col = _find_direct_text(root, "OIDFieldName") or "OBJECTID"
                 geom_col = _find_direct_text(root, "ShapeFieldName")
-                tm = MdbTableMeta(name=tbl_name, alias=alias, oid_column=oid_col, geom_column=geom_col)
+                xml_wkt, xml_wkid = _extract_spatial_reference_xml(root)
+                tm = MdbTableMeta(
+                    name=tbl_name,
+                    alias=alias,
+                    oid_column=oid_col,
+                    geom_column=geom_col,
+                    sr_wkt=xml_wkt,
+                    sr_wkid=xml_wkid,
+                )
                 has_z_txt = _find_direct_text(root, "HasZ")
                 has_m_txt = _find_direct_text(root, "HasM")
                 tm.has_z = (has_z_txt or "").lower() == "true"
@@ -236,6 +300,11 @@ def parse_mdb_metadata(conn: Any) -> MdbMetadata:
                     tbl_name = uuid_to_table.get(str(dest))
                     if ds_name and tbl_name and tbl_name in meta.tables:
                         meta.tables[tbl_name].dataset_name = ds_name
+                        if not meta.tables[tbl_name].sr_wkt and ds_name in ds_sr:
+                            ds_wkt, ds_wkid = ds_sr[ds_name]
+                            meta.tables[tbl_name].sr_wkt = ds_wkt
+                            if meta.tables[tbl_name].sr_wkid is None:
+                                meta.tables[tbl_name].sr_wkid = ds_wkid
                         if tbl_name not in meta.datasets[ds_name]:
                             meta.datasets[ds_name].append(tbl_name)
             except Exception:
