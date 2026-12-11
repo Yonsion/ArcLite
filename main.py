@@ -70,7 +70,7 @@ def main() -> int:
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setApplicationName("ArcLite")
-    app.setApplicationVersion("1.1.0")
+    app.setApplicationVersion("1.2.0")
 
     def _excepthook(exc_type, exc_val, exc_tb) -> None:
         err_txt = "".join(traceback.format_exception(exc_type, exc_val, exc_tb))
