@@ -114,7 +114,7 @@ def test_reproject_dialog_layer_and_datasource_modes(qapp, tmp_path: Path):
     dlg_layer.sp_dx.setValue(10.0)
     assert dlg_layer.datum_params().is_active() is True
 
-    # 整库模式
+    # 整库模式（GDB / MDB / GPKG 三种多图层库格式）
     tbl_info = _make_layer_info(has_crs=False, geom_kind=GeometryKind.NONE)
     dlg_ds = ReprojectDialog(
         mode="datasource",
@@ -122,7 +122,32 @@ def test_reproject_dialog_layer_and_datasource_modes(qapp, tmp_path: Path):
         layer_infos=[normal_info, tbl_info],
     )
     assert len(dlg_ds.selected_layers()) == 2
-    assert dlg_ds.fmt_combo.count() == 2
+    assert dlg_ds.fmt_combo.count() == 3
+    assert dlg_ds.target_format() == "gdb"
+
+
+def test_reproject_dialog_supports_mdb_and_auto_selects_for_mdb_source(qapp, tmp_path: Path):
+    """验证源为 .mdb 时单层与整库坐标系转化弹窗默认自动预选 .mdb 并展示引擎状态提示。"""
+    normal_info = _make_layer_info(has_crs=True)
+    tbl_info = _make_layer_info(has_crs=False, geom_kind=GeometryKind.NONE)
+
+    dlg_layer = ReprojectDialog(
+        mode="layer",
+        source_path=str(tmp_path / "legacy.mdb"),
+        layer_info=normal_info,
+    )
+    assert dlg_layer.target_format() == "mdb"
+    assert str(dlg_layer.output_path()).lower().endswith(".mdb")
+    assert "MDB 写入引擎" in dlg_layer.lbl_mdb_hint.text()
+
+    dlg_ds = ReprojectDialog(
+        mode="datasource",
+        source_path=str(tmp_path / "legacy.mdb"),
+        layer_infos=[normal_info, tbl_info],
+    )
+    assert dlg_ds.target_format() == "mdb"
+    assert str(dlg_ds.output_path()).lower().endswith(".mdb")
+    assert "MDB 写入引擎" in dlg_ds.lbl_mdb_hint.text()
 
 
 def test_main_window_mounts_reproject_tool_and_menu(qapp, sample_gdb: Path):

@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from arclite.core.arcgis_locator import detect_arcgis10_python
 from arclite.core.crs_catalog import CrsRecommendation, recommend_cgcs2000_zones
 from arclite.core.data_exporter import ExportScope
 from arclite.core.models import CrsInfo, GeometryKind, LayerInfo
@@ -92,6 +93,7 @@ class ReprojectDialog(QDialog):
         selected_count: int = 0,
         recent_crs: list[dict[str, Any]] | None = None,
         workspace_layers: list[tuple[str, CrsInfo]] | None = None,
+        arcgis_python_path: str = "",
         parent: QWidget | None = None,
     ) -> None:
         """初始化坐标系转化配置对话框。
@@ -117,6 +119,7 @@ class ReprojectDialog(QDialog):
         self._layer_infos = list(layer_infos or ([] if layer_info is None else [layer_info]))
         self._recent_crs = list(recent_crs or [])
         self._workspace_layers = list(workspace_layers or [])
+        self._arcgis_python_path = arcgis_python_path or ""
 
         self._target_crs: CrsInfo | None = None
         self._src_override_crs: CrsInfo | None = None
@@ -366,10 +369,16 @@ class ReprojectDialog(QDialog):
 
         self.fmt_combo = QComboBox()
         self.fmt_combo.addItem("File Geodatabase (.gdb)", "gdb")
+        self.fmt_combo.addItem("Personal Geodatabase (.mdb)", "mdb")
         self.fmt_combo.addItem("GeoPackage (.gpkg)", "gpkg")
         if self._mode == "layer":
             self.fmt_combo.addItem("Shapefile (.shp)", "shp")
             self.fmt_combo.addItem("GeoJSON (.geojson)", "geojson")
+        # 源数据本身为 .mdb 时默认自动预选 .mdb，其余格式默认 .gdb
+        if self._source_path.lower().endswith(".mdb"):
+            mdb_idx = self.fmt_combo.findData("mdb")
+            if mdb_idx >= 0:
+                self.fmt_combo.setCurrentIndex(mdb_idx)
         self.fmt_combo.currentIndexChanged.connect(self._on_format_changed)
         form.addRow("输出格式:", self.fmt_combo)
 
@@ -387,6 +396,11 @@ class ReprojectDialog(QDialog):
         self.lbl_geojson_warn.setStyleSheet("color: #D97706;")
         self.lbl_geojson_warn.setVisible(False)
         form.addRow("", self.lbl_geojson_warn)
+
+        self.lbl_mdb_hint = QLabel("")
+        self.lbl_mdb_hint.setWordWrap(True)
+        form.addRow("", self.lbl_mdb_hint)
+        self._update_mdb_hint()
 
         self.overwrite_chk = QCheckBox("若目标路径已存在则覆盖")
         form.addRow("", self.overwrite_chk)
@@ -631,7 +645,7 @@ class ReprojectDialog(QDialog):
         self._out_path_edited = True
 
     def _on_format_changed(self) -> None:
-        """切换输出格式时同步路径后缀与 GeoJSON 提示。
+        """切换输出格式时同步路径后缀、GeoJSON 提示与 MDB 引擎状态提示。
 
         返回：
             None
@@ -640,6 +654,28 @@ class ReprojectDialog(QDialog):
         p = Path(self.out_edit.text().strip() or f"reprojected.{fmt}")
         self.out_edit.setText(str(p.with_suffix(f".{fmt}")))
         self._update_geojson_hint()
+        self._update_mdb_hint()
+
+    def _update_mdb_hint(self) -> None:
+        """当输出格式为 MDB 时展示当前自动选用的双引擎探测状态。
+
+        返回：
+            None
+        """
+        is_mdb = self.target_format() == "mdb"
+        if is_mdb:
+            info = detect_arcgis10_python(self._arcgis_python_path or None)
+            if info is not None:
+                self.lbl_mdb_hint.setStyleSheet("color: #15803D;")
+                self.lbl_mdb_hint.setText(
+                    f"MDB 写入引擎：自动（已检测到本机 ArcGIS {info.version} arcpy，将原生写入 .mdb）"
+                )
+            else:
+                self.lbl_mdb_hint.setStyleSheet("color: #B45309;")
+                self.lbl_mdb_hint.setText(
+                    "MDB 写入引擎：自动（未检测到 ArcGIS 10.x，将自动回退内置空白模板 + pyodbc 写入）"
+                )
+        self.lbl_mdb_hint.setVisible(is_mdb)
 
     def _update_geojson_hint(self) -> None:
         """当输出格式为 GeoJSON 且目标非 EPSG:4326 时显示兼容性提示。
@@ -671,6 +707,7 @@ class ReprojectDialog(QDialog):
                 self._out_path_edited = True
         else:
             filters = {
+                "mdb": "Personal Geodatabase (*.mdb)",
                 "gpkg": "GeoPackage (*.gpkg)",
                 "shp": "ESRI Shapefile (*.shp)",
                 "geojson": "GeoJSON (*.geojson)",
@@ -789,11 +826,11 @@ class ReprojectDialog(QDialog):
             if self.layer_list.item(i).checkState() == Qt.CheckState.Checked
         ]
 
-    def target_format(self) -> Literal["gdb", "gpkg", "shp", "geojson"]:
+    def target_format(self) -> Literal["gdb", "gpkg", "mdb", "shp", "geojson"]:
         """获取输出文件或数据库格式标识。
 
         返回：
-            Literal["gdb", "gpkg", "shp", "geojson"]: 目标格式代码。
+            Literal["gdb", "gpkg", "mdb", "shp", "geojson"]: 目标格式代码。
         """
         return self.fmt_combo.currentData()
 

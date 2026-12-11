@@ -282,3 +282,63 @@ def test_datasource_missing_crs_skip_vs_default(tmp_path: Path):
     )
     assert rep_def.layers_reprojected == 1
     assert rep_def.total_features == 1
+
+
+def test_reproject_layer_and_datasource_to_mdb(sample_gdb: Path, tmp_path: Path):
+    """验证单图层按筛选范围及整库批量坐标系转化均支持直接输出规范 .mdb。"""
+    from arclite.core.engine_mdb import MdbEngine
+    from arclite.utils.odbc_checker import is_access_driver_ready
+
+    if not is_access_driver_ready():
+        pytest.skip("本机未安装 64 位 Access ODBC 驱动")
+
+    c4490 = build_crs_info_from_epsg(4490)
+
+    # 1. 单图层按 SQL 筛选范围重投影输出 .mdb
+    out_layer_mdb = tmp_path / "layer_4490.mdb"
+    with OgrEngine(str(sample_gdb), "src_l") as eng:
+        rep_l = reproject_layer(
+            eng,
+            "Parcels",
+            c4490,
+            out_layer_mdb,
+            "mdb",
+            scope=ExportScope.FILTERED,
+            where_sql="DLBM = '0101'",
+            mdb_engine_mode="pyodbc",
+        )
+        assert rep_l.total_features == 2
+        assert rep_l.layers_reprojected == 1
+        assert rep_l.mdb_engine_used == "pyodbc"
+
+    with MdbEngine(str(out_layer_mdb), "chk_l") as meng:
+        pinfo = meng.get_layer_info("Parcels")
+        assert pinfo.feature_count == 2
+        assert pinfo.crs is not None and pinfo.crs.epsg == 4490
+        assert pinfo.has_z is True
+        assert {f.name: f for f in pinfo.fields}["DLBM"].alias == "地类编码"
+
+    # 2. 整库批量重投影输出 .mdb（保留要素集、值域、别名与纯属性表）
+    out_ds_mdb = tmp_path / "batch_4490.mdb"
+    with OgrEngine(str(sample_gdb), "src_d") as eng:
+        rep_d = reproject_datasource(
+            eng,
+            ["Parcels", "AttrOnly"],
+            c4490,
+            out_ds_mdb,
+            target_format="mdb",
+            mdb_engine_mode="pyodbc",
+        )
+        assert rep_d.layers_reprojected == 1
+        assert rep_d.layers_copied_as_is == 1
+        assert rep_d.total_features == 5
+        assert rep_d.mdb_engine_used == "pyodbc"
+
+    with MdbEngine(str(out_ds_mdb), "chk_d") as meng2:
+        pinfo2 = meng2.get_layer_info("Parcels")
+        assert pinfo2.dataset_name == "FD_Base"
+        assert pinfo2.crs is not None and pinfo2.crs.epsg == 4490
+        assert "DM_DL" in pinfo2.domains
+        ainfo2 = meng2.get_layer_info("AttrOnly")
+        assert ainfo2.geometry_kind == GeometryKind.NONE
+        assert ainfo2.feature_count == 2

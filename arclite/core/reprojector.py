@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import math
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Any, Callable, Iterator, Literal
 
 from osgeo import gdal, ogr, osr
 
@@ -17,6 +17,7 @@ from arclite.core.engine_base import BaseGeoEngine, CancellationToken
 from arclite.core.engine_ogr import _set_ogr_field, map_logical_to_ogr
 from arclite.core.errors import EngineError, ValidationError
 from arclite.core.mdb_upgrader import _add_domain_to_gdb, _ogr_geom_type
+from arclite.core.mdb_writer import MdbLayerSource, write_layers_to_mdb
 from arclite.core.models import CrsInfo, GeometryKind, LayerInfo, LogicalFieldType
 from arclite.utils.logger import get_logger
 
@@ -92,6 +93,7 @@ class ReprojectReport:
     total_features: int = 0
     skipped_features: int = 0
     domains_migrated: int = 0
+    mdb_engine_used: str | None = None
     linearized_curve_counts: dict[str, int] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
 
@@ -389,12 +391,83 @@ def _create_layer_fields(
     return export_fields
 
 
+def _iter_reprojected_layer_rows(
+    source_engine: BaseGeoEngine,
+    layer_name: str,
+    *,
+    is_spatial: bool,
+    ct: osr.CoordinateTransformation | None,
+    report: ReprojectReport,
+    where_sql: str | None = None,
+    fids: list[int] | None = None,
+    token: CancellationToken | None = None,
+    max_warn: int = 20,
+) -> Iterator[tuple[int, list[Any], bytes | None, bool]]:
+    """流式读取并重投影单个图层要素，产出可供 `MdbLayerSource` 消费的 WKB 要素流。
+
+    参数：
+        source_engine (BaseGeoEngine): 已打开的源数据引擎。
+        layer_name (str): 源图层或纯属性表名称。
+        is_spatial (bool): 是否为空间图层。
+        ct (osr.CoordinateTransformation | None): 坐标转换器；同坐标系或纯属性表时为 None。
+        report (ReprojectReport): 用于累加跳过计数、曲线离散化统计与告警的报告对象。
+        where_sql (str | None): 可选 SQL 筛选条件。
+        fids (list[int] | None): 可选限定 FID 列表。
+        token (CancellationToken | None): 可选取消令牌。
+        max_warn (int): 单层明细告警条数上限。
+
+    返回：
+        Iterator[tuple[int, list[Any], bytes | None, bool]]: 转换后的逐要素生成器。
+    """
+    curve_cnt = 0
+    skipped_here = 0
+    warn_cnt = 0
+    for batch in source_engine.iter_features(
+        layer_name,
+        where_sql=where_sql,
+        fids=fids,
+        include_geom=is_spatial,
+        token=token,
+    ):
+        for fid, attrs, wkb, had_curves in batch:
+            if token is not None:
+                token.check()
+            if had_curves:
+                curve_cnt += 1
+
+            out_wkb: bytes | None = None
+            if is_spatial:
+                if not wkb:
+                    skipped_here += 1
+                    report.skipped_features += 1
+                    if warn_cnt < max_warn and len(report.warnings) < 40:
+                        report.warnings.append(f"图层 '{layer_name}' FID={fid} 几何为空，已跳过。")
+                        warn_cnt += 1
+                    continue
+                geom, geom_err = _transform_geometry_safe(wkb, ct)
+                if geom is None:
+                    skipped_here += 1
+                    report.skipped_features += 1
+                    if warn_cnt < max_warn and len(report.warnings) < 40:
+                        report.warnings.append(f"图层 '{layer_name}' FID={fid} 转换失败已跳过: {geom_err}")
+                        warn_cnt += 1
+                    continue
+                out_wkb = bytes(geom.ExportToIsoWkb(ogr.wkbNDR))
+
+            yield (fid, attrs, out_wkb, had_curves)
+
+    if skipped_here > max_warn:
+        report.warnings.append(f"图层 '{layer_name}' 共跳过 {skipped_here} 条异常几何要素。")
+    if curve_cnt > 0:
+        report.linearized_curve_counts[layer_name] = curve_cnt
+
+
 def reproject_layer(
     source_engine: BaseGeoEngine,
     layer_name: str,
     target_crs: CrsInfo,
     output_path: Path,
-    target_format: Literal["gdb", "gpkg", "shp", "geojson"],
+    target_format: Literal["gdb", "gpkg", "mdb", "shp", "geojson"],
     scope: ExportScope = ExportScope.ALL,
     where_sql: str | None = None,
     selected_fids: list[int] | None = None,
@@ -403,12 +476,15 @@ def reproject_layer(
     overwrite: bool = False,
     progress_cb: Callable[[int, int, str], None] | None = None,
     token: CancellationToken | None = None,
+    *,
+    mdb_engine_mode: Literal["auto", "arcpy", "pyodbc"] = "auto",
+    arcgis_python_path: str | None = None,
 ) -> ReprojectReport:
     """执行单图层矢量重投影并输出为新的 GIS 文件或数据库。
 
     用途：
         将单个空间图层从源坐标系（或用户手动覆盖的源坐标系）转换至目标坐标系，
-        支持全部记录、SQL 筛选结果或选中记录，并输出为 `.gdb` / `.gpkg` / `.shp` / `.geojson`。
+        支持全部记录、SQL 筛选结果或选中记录，并输出为 `.gdb` / `.gpkg` / `.mdb` / `.shp` / `.geojson`。
     用法：
         通常在 `DataSourceWorker` 后台线程中调用，传入 `progress_cb` 与 `token` 支撑进度与取消。
 
@@ -417,7 +493,7 @@ def reproject_layer(
         layer_name (str): 源图层名称。
         target_crs (CrsInfo): 目标坐标系信息。
         output_path (Path): 输出文件路径（或 `.gdb` 文件夹路径）。
-        target_format (Literal["gdb", "gpkg", "shp", "geojson"]): 输出格式。
+        target_format (Literal["gdb", "gpkg", "mdb", "shp", "geojson"]): 输出格式。
         scope (ExportScope): 转换记录范围（全部 / 筛选 / 选中）。
         where_sql (str | None): 当 `scope=FILTERED` 时的 SQL 条件。
         selected_fids (list[int] | None): 当 `scope=SELECTED` 时的 FID 列表。
@@ -426,6 +502,8 @@ def reproject_layer(
         overwrite (bool): 目标已存在时是否覆盖。
         progress_cb (Callable[[int, int, str], None] | None): 进度回调 `(done, total, msg)`。
         token (CancellationToken | None): 取消令牌。
+        mdb_engine_mode (Literal["auto", "arcpy", "pyodbc"]): 输出 `.mdb` 时的写入引擎模式。
+        arcgis_python_path (str | None): 可选自定义 ArcGIS 10.x Python 路径。
 
     返回：
         ReprojectReport: 转换结果汇总报告。
@@ -448,6 +526,53 @@ def reproject_layer(
     ct = None if is_same_crs(effective_src, target_crs, datum_params) else build_coordinate_transform(
         effective_src, target_crs, datum_params=datum_params
     )
+
+    if target_format == "mdb":
+        if output_path.exists() and not overwrite:
+            raise EngineError(f"目标路径已存在: {output_path}")
+        report = ReprojectReport(target_path=output_path)
+        new_info = replace(info, crs=target_crs, extent=None)
+        src = MdbLayerSource(
+            layer_info=new_info,
+            features=_iter_reprojected_layer_rows(
+                source_engine,
+                layer_name,
+                is_spatial=True,
+                ct=ct,
+                report=report,
+                where_sql=eff_where,
+                fids=fids,
+                token=token,
+            ),
+        )
+        mdb_res = write_layers_to_mdb(
+            [src],
+            output_path,
+            mode=mdb_engine_mode,
+            arcgis_python=arcgis_python_path,
+            overwrite=overwrite,
+            progress_cb=progress_cb,
+            token=token,
+        )
+        report.layers_processed = 1
+        if ct is None:
+            report.layers_copied_as_is = 1
+        else:
+            report.layers_reprojected = 1
+        report.total_features = mdb_res.total_features
+        report.domains_migrated = mdb_res.domains_written
+        report.mdb_engine_used = mdb_res.engine_used
+        report.warnings.extend(mdb_res.warnings)
+        _LOG.info(
+            "单图层重投影至 MDB 完成: %s -> %s (引擎=%s, 成功 %d 条, 跳过 %d 条)",
+            layer_name,
+            output_path,
+            mdb_res.engine_used,
+            report.total_features,
+            report.skipped_features,
+        )
+        return report
+
     dst_srs = srs_from_crs_info(target_crs)
 
     _prepare_output_path(output_path, target_format, overwrite)
@@ -573,7 +698,7 @@ def reproject_datasource(
     layer_names: list[str],
     target_crs: CrsInfo,
     target_path: Path,
-    target_format: Literal["gdb", "gpkg"] = "gdb",
+    target_format: Literal["gdb", "gpkg", "mdb"] = "gdb",
     overwrite: bool = False,
     missing_crs_mode: MissingSourceCrsMode = MissingSourceCrsMode.SKIP,
     default_source_crs: CrsInfo | None = None,
@@ -581,8 +706,11 @@ def reproject_datasource(
     datum_params: DatumTransformParams | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
     token: CancellationToken | None = None,
+    *,
+    mdb_engine_mode: Literal["auto", "arcpy", "pyodbc"] = "auto",
+    arcgis_python_path: str | None = None,
 ) -> ReprojectReport:
-    """执行整库/多图层批量坐标系转化并输出为新的 `.gdb` 或 `.gpkg` 数据库。
+    """执行整库/多图层批量坐标系转化并输出为新的 `.gdb` / `.gpkg` / `.mdb` 数据库。
 
     用途：
         批量重投影数据源内勾选的空间图层，同时完整保留纯属性表、要素集结构、字段别名、
@@ -594,8 +722,8 @@ def reproject_datasource(
         source_engine (BaseGeoEngine): 已打开的源数据引擎。
         layer_names (list[str]): 待处理的图层与表名称列表。
         target_crs (CrsInfo): 目标坐标系信息。
-        target_path (Path): 输出数据库路径（`.gdb` 或 `.gpkg`）。
-        target_format (Literal["gdb", "gpkg"]): 输出数据库格式。
+        target_path (Path): 输出数据库路径（`.gdb` / `.gpkg` / `.mdb`）。
+        target_format (Literal["gdb", "gpkg", "mdb"]): 输出数据库格式。
         overwrite (bool): 目标已存在时是否覆盖。
         missing_crs_mode (MissingSourceCrsMode): 缺失源 CRS 图层的处理模式（跳过或统一兜底）。
         default_source_crs (CrsInfo | None): 当 `missing_crs_mode=USE_DEFAULT` 时使用的源坐标系。
@@ -603,6 +731,8 @@ def reproject_datasource(
         datum_params (DatumTransformParams | None): 可选七参数/三参数配置。
         progress_cb (Callable[[int, int, str], None] | None): 进度回调 `(done, total, msg)`。
         token (CancellationToken | None): 取消令牌。
+        mdb_engine_mode (Literal["auto", "arcpy", "pyodbc"]): 输出 `.mdb` 时的写入引擎模式。
+        arcgis_python_path (str | None): 可选自定义 ArcGIS 10.x Python 路径。
 
     返回：
         ReprojectReport: 整库转换结果汇总报告。
@@ -611,6 +741,86 @@ def reproject_datasource(
         raise ValidationError("请至少选择一个图层或表。")
     if missing_crs_mode == MissingSourceCrsMode.USE_DEFAULT and default_source_crs is None and override_all_source_crs is None:
         raise ValidationError("选择“使用统一源坐标系”时，必须指定默认源坐标系。")
+
+    if target_format == "mdb":
+        if target_path.exists() and not overwrite:
+            raise EngineError(f"目标路径已存在: {target_path}")
+        report = ReprojectReport(target_path=target_path)
+        ct_cache: dict[str, osr.CoordinateTransformation] = {}
+        mdb_sources: list[MdbLayerSource] = []
+
+        for lname in layer_names:
+            if token is not None:
+                token.check()
+            info: LayerInfo = source_engine.get_layer_info(lname)
+            is_spatial = info.geometry_kind != GeometryKind.NONE
+            ct: osr.CoordinateTransformation | None = None
+
+            if is_spatial:
+                effective_src = override_all_source_crs or info.crs
+                if effective_src is None:
+                    if missing_crs_mode == MissingSourceCrsMode.USE_DEFAULT:
+                        effective_src = default_source_crs
+                    else:
+                        report.layers_skipped += 1
+                        report.warnings.append(f"图层 '{lname}' 缺少源坐标系，已按策略跳过。")
+                        continue
+                if not is_same_crs(effective_src, target_crs, datum_params):
+                    cache_key = f"{effective_src.epsg or ''}|{effective_src.wkt}"
+                    ct = ct_cache.get(cache_key)
+                    if ct is None:
+                        ct = build_coordinate_transform(effective_src, target_crs, datum_params=datum_params)
+                        ct_cache[cache_key] = ct
+                new_info = replace(info, crs=target_crs, extent=None)
+            else:
+                new_info = info
+
+            report.layers_processed += 1
+            if not is_spatial or ct is None:
+                report.layers_copied_as_is += 1
+            else:
+                report.layers_reprojected += 1
+
+            mdb_sources.append(
+                MdbLayerSource(
+                    layer_info=new_info,
+                    features=_iter_reprojected_layer_rows(
+                        source_engine,
+                        lname,
+                        is_spatial=is_spatial,
+                        ct=ct,
+                        report=report,
+                        token=token,
+                    ),
+                )
+            )
+
+        if not mdb_sources:
+            raise ValidationError("所选图层均因缺少源坐标系被跳过，未生成目标 MDB。")
+
+        mdb_res = write_layers_to_mdb(
+            mdb_sources,
+            target_path,
+            mode=mdb_engine_mode,
+            arcgis_python=arcgis_python_path,
+            overwrite=overwrite,
+            progress_cb=progress_cb,
+            token=token,
+        )
+        report.total_features = mdb_res.total_features
+        report.domains_migrated = mdb_res.domains_written
+        report.mdb_engine_used = mdb_res.engine_used
+        report.warnings.extend(mdb_res.warnings)
+        _LOG.info(
+            "整库批量重投影至 MDB 完成: %s (引擎=%s, 重投影 %d 层, 原样复制 %d 层, 跳过 %d 层, 要素 %d 条)",
+            target_path,
+            mdb_res.engine_used,
+            report.layers_reprojected,
+            report.layers_copied_as_is,
+            report.layers_skipped,
+            report.total_features,
+        )
+        return report
 
     _prepare_output_path(target_path, target_format, overwrite)
     drv_name = "OpenFileGDB" if target_format == "gdb" else "GPKG"
