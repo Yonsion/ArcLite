@@ -51,6 +51,53 @@ def test_gdb_schema_crud_and_attribute_commit(sample_gdb: Path):
         assert "BZ_NEW" not in {f.name for f in eng2.get_layer_info("Parcels").fields}
 
 
+def test_alter_field_alias_only_preserves_width_allows_clear_and_blocks_unsupported_formats(
+    tmp_path: Path, sample_gpkg: Path, sample_shp_gb18030: Path
+):
+    """验证仅修改别名时不篡改 width=0 文本宽度、支持清空别名，且不支持别名的格式明确报错。"""
+    from osgeo import gdal, ogr, osr
+
+    gdb = tmp_path / "alias_only.gdb"
+    ds = gdal.GetDriverByName("OpenFileGDB").Create(str(gdb), 0, 0, 0, gdal.GDT_Unknown)
+    srs = osr.SpatialReference()
+    srs.ImportFromEPSG(4490)
+    lyr = ds.CreateLayer("Parcels", srs, ogr.wkbPoint)
+    # 不限宽度文本字段（width=0）与历史 SQL 保留字字段
+    lyr.CreateField(ogr.FieldDefn("MEMO", ogr.OFTString))
+    lyr.CreateField(ogr.FieldDefn("DATE", ogr.OFTString))
+    ds = None
+
+    with OgrEngine(str(gdb), "ds_alias") as eng:
+        eng.alter_field("Parcels", "MEMO", FieldSpec("MEMO", LogicalFieldType.TEXT, alias="备注说明", width=0))
+        eng.alter_field("Parcels", "DATE", FieldSpec("DATE", LogicalFieldType.TEXT, alias="调查日期", width=0))
+        by_name = {f.name: f for f in eng.get_layer_info("Parcels").fields}
+        assert by_name["MEMO"].alias == "备注说明"
+        assert by_name["MEMO"].width == 0
+        assert by_name["DATE"].alias == "调查日期"
+
+        # 清空别名
+        eng.alter_field("Parcels", "MEMO", FieldSpec("MEMO", LogicalFieldType.TEXT, alias="", width=0))
+
+    with OgrEngine(str(gdb), "ds_alias") as eng2:
+        by_name2 = {f.name: f for f in eng2.get_layer_info("Parcels").fields}
+        assert by_name2["MEMO"].alias == ""
+        assert by_name2["MEMO"].width == 0
+        assert by_name2["DATE"].alias == "调查日期"
+
+    # GPKG 仅修改别名与清空别名
+    with OgrEngine(str(sample_gpkg), "ds_gp") as geng:
+        geng.alter_field("Points", "NAME", FieldSpec("NAME", LogicalFieldType.TEXT, alias="点名称", width=40))
+        assert {f.name: f for f in geng.get_layer_info("Points").fields}["NAME"].alias == "点名称"
+        geng.alter_field("Points", "NAME", FieldSpec("NAME", LogicalFieldType.TEXT, alias="", width=40))
+    with OgrEngine(str(sample_gpkg), "ds_gp") as geng2:
+        assert {f.name: f for f in geng2.get_layer_info("Points").fields}["NAME"].alias == ""
+
+    # SHP 不支持别名，强行设置别名应抛出 ValidationError 而非静默丢失
+    with OgrEngine(str(sample_shp_gb18030), "ds_shp") as seng:
+        with pytest.raises(ValidationError):
+            seng.alter_field("legacy_cn", "NAME", FieldSpec("NAME", LogicalFieldType.TEXT, alias="地名", width=50))
+
+
 def test_insert_field_at_specific_position_across_gdb_gpkg_shp_geojson(sample_gdb: Path, sample_gpkg: Path, sample_shp_gb18030: Path, sample_geojson: Path):
     # GDB (rebuilds layer cleanly inside FD_Base, preserves aliases, domains, Z-geoms, and count)
     with OgrEngine(str(sample_gdb), "ds1") as eng:

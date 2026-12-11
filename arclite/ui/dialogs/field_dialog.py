@@ -33,6 +33,7 @@ class FieldDialog(QDialog):
         super().__init__(parent)
         self._caps = capabilities
         self._is_alter = initial_spec is not None
+        self._initial_name = initial_spec.name if initial_spec else None
         self._existing = {n for n in existing_names if not (initial_spec and n.lower() == initial_spec.name.lower())}
         self.setWindowTitle("修改字段" if self._is_alter else "新增字段")
         self.setMinimumWidth(400)
@@ -42,10 +43,13 @@ class FieldDialog(QDialog):
 
         self.name_edit = QLineEdit(initial_spec.name if initial_spec else "")
         self.alias_edit = QLineEdit(initial_spec.alias if initial_spec else "")
-        if not capabilities.alter_fields and not capabilities.read_aliases:
+        if not capabilities.read_aliases:
+            # SHP / GeoJSON 等格式本身不支持字段别名，禁用输入以免静默失效
             self.alias_edit.setEnabled(False)
-        elif capabilities.sql_dialect == "Access SQL":
-            # MDB physical DDL cannot mutate ArcGIS 10.x GDB_Items XML aliases
+            self.alias_edit.setPlaceholderText("当前格式不支持字段别名")
+            self.alias_edit.setToolTip("当前格式（如 SHP / GeoJSON）不支持字段别名，如需维护别名请导出为 GDB 或 GPKG。")
+        elif not capabilities.alter_fields or capabilities.sql_dialect == "Access SQL":
+            # MDB 物理 DDL 无法修改 ArcGIS 10.x GDB_Items XML 别名
             self.alias_edit.setEnabled(False)
             self.alias_edit.setToolTip("MDB 仅支持增删普通物理列，如需维护别名请先一键升级为 GDB。")
 
@@ -69,7 +73,8 @@ class FieldDialog(QDialog):
             self.type_combo.setEnabled(False)
 
         self.width_spin = QSpinBox()
-        self.width_spin.setRange(0, capabilities.max_text_width)
+        max_w = max(capabilities.max_text_width, initial_spec.width if initial_spec else 0)
+        self.width_spin.setRange(0, max_w)
         self.width_spin.setValue(initial_spec.width if initial_spec else 50)
 
         self.precision_spin = QSpinBox()
@@ -138,8 +143,9 @@ class FieldDialog(QDialog):
         )
 
     def _revalidate(self) -> None:
+        """实时校验表单字段配置并同步更新确定按钮状态。"""
         spec = self.build_field_spec()
-        errs = validate_field_spec(spec, self._existing, self._caps)
+        errs = validate_field_spec(spec, self._existing, self._caps, unchanged_name=self._initial_name)
         if errs:
             self.err_label.setText("\n".join(errs))
             self.ok_btn.setEnabled(False)

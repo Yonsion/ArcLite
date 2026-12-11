@@ -439,7 +439,12 @@ class LayerTabWidget(QWidget):
                 self._start_geometry_stream()
             self.status_summary_changed.emit()
 
-        self._worker.submit(_fetch, TaskPriority.HIGH, on_finished=_on_ok)
+        self._worker.submit(
+            _fetch,
+            TaskPriority.HIGH,
+            on_finished=_on_ok,
+            on_failed=lambda exc: _LOG.error("刷新图层 '%s' 元数据失败: %s", lname, exc),
+        )
 
     def _on_add_field(self) -> None:
         if not self._ensure_clean_for_ddl():
@@ -610,6 +615,7 @@ class LayerTabWidget(QWidget):
         scope = dlg.selected_scope()
         out_path = dlg.output_path()
         inc_geom = dlg.include_geom_summary()
+        shp_enc = dlg.shp_encoding()
         policy = MissingCrsPolicy.FAIL
         if fmt == "geojson" and (self.layer_info.crs is None or not self.layer_info.crs.wkt):
             ans = QMessageBox.question(self, "缺失坐标系", "当前图层无坐标系，是否原样导出为 GeoJSON？")
@@ -620,8 +626,23 @@ class LayerTabWidget(QWidget):
         lname = self.layer_info.name
         where = self._active_where or None
         sel = sorted(self._selected_fids)
+        win_settings = getattr(self.window(), "settings", None)
+        arc_py = getattr(win_settings, "arcgis_python_path", "") or None
         self._worker.submit(
-            lambda eng, tok: export_layer_data(eng, lname, out_path, fmt, scope, where, sel, inc_geom, policy, token=tok),
+            lambda eng, tok: export_layer_data(
+                eng,
+                lname,
+                out_path,
+                fmt,
+                scope,
+                where,
+                sel,
+                inc_geom,
+                policy,
+                token=tok,
+                shp_encoding=shp_enc,
+                arcgis_python_path=arc_py,
+            ),
             TaskPriority.LOW,
             on_finished=lambda cnt: QMessageBox.information(self, "导出完成", f"成功导出 {cnt} 条记录至:\n{out_path}"),
             on_failed=lambda exc: QMessageBox.critical(self, "导出失败", str(exc)),

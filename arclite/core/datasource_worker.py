@@ -76,6 +76,20 @@ class DataSourceWorker(QThread):
         self._stopping = False
         self._active_token: CancellationToken | None = None
         self._init_error: Exception | None = None
+        # 持有在途任务句柄的强引用，防止跨线程信号送达主线程前被 Python GC 提前回收
+        self._active_handles: set[TaskHandle] = set()
+
+    def _release_handle(self, handle: TaskHandle) -> None:
+        """在主线程回调执行完毕后释放对应任务句柄引用。
+
+        参数：
+            handle (TaskHandle): 已完成或已失败的任务句柄。
+
+        返回：
+            None
+        """
+        self._active_handles.discard(handle)
+        handle.deleteLater()
 
     def submit(
         self,
@@ -88,12 +102,16 @@ class DataSourceWorker(QThread):
     ) -> TaskHandle:
         token = CancellationToken()
         handle = TaskHandle(token)
+        self._active_handles.add(handle)
         if on_finished is not None:
             handle.finished.connect(on_finished)
         if on_failed is not None:
             handle.failed.connect(on_failed)
         if on_progress is not None:
             handle.progress.connect(on_progress)
+        # 在业务回调之后挂载释放槽，确保所有 UI 槽函数执行完毕后再释放句柄
+        handle.finished.connect(lambda _res, h=handle: self._release_handle(h))
+        handle.failed.connect(lambda _exc, h=handle: self._release_handle(h))
 
         if self._init_error is not None:
             handle._mark_failed(self._init_error)
@@ -163,3 +181,4 @@ class DataSourceWorker(QThread):
         self._queue.put((-1, next(self._seq), None))
         if self.isRunning():
             self.wait(timeout_ms)
+        self._active_handles.clear()

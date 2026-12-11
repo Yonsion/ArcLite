@@ -87,6 +87,53 @@ def test_field_dialog_disables_alias_for_mdb_and_blocks_invalid_names(qapp):
     assert gdb_dlg.insert_after() == "OBJECTID"
 
 
+def test_field_dialog_disables_alias_for_shp_and_allows_reserved_name_alter(qapp):
+    """验证 SHP/GeoJSON 禁用别名输入，且修改已有 SQL 保留字字段别名时允许提交。"""
+    shp_caps = EngineCapabilities(
+        False, False, False, False, True, True, True, True, True, False, False, False, "OGRSQL",
+        max_field_name_bytes=10, max_text_width=254, reorder_fields=True,
+    )
+    shp_spec = FieldSpec("NAME", LogicalFieldType.TEXT, alias="", width=50)
+    shp_dlg = FieldDialog(shp_caps, {"FID", "NAME"}, initial_spec=shp_spec)
+    assert not shp_dlg.alias_edit.isEnabled()
+    assert "不支持" in shp_dlg.alias_edit.toolTip()
+
+    gdb_caps = EngineCapabilities(
+        True, True, True, True, True, True, True, True, True, False, False, False, "OGRSQL", reorder_fields=True
+    )
+    reserved_spec = FieldSpec("DATE", LogicalFieldType.TEXT, alias="", width=20)
+    gdb_dlg = FieldDialog(gdb_caps, {"OBJECTID", "DATE"}, initial_spec=reserved_spec)
+    assert gdb_dlg.alias_edit.isEnabled()
+    gdb_dlg.alias_edit.setText("调查日期")
+    assert gdb_dlg.ok_btn.isEnabled()
+    assert gdb_dlg.build_field_spec().alias == "调查日期"
+
+
+def test_schema_editor_double_click_requests_alter_for_non_system_field(qapp):
+    """验证表结构视图双击非系统字段行时能直接触发修改字段信号。"""
+    gdb_caps = EngineCapabilities(
+        True, True, True, True, True, True, True, True, True, False, False, False, "OGRSQL", reorder_fields=True
+    )
+    info = LayerInfo(
+        "ds_gdb", "Parcels", "宗地", "FD", GeometryKind.POLYGON, False, False, 3,
+        "OBJECTID", "Shape", (0, 0, 10, 10), None,
+        [
+            FieldSpec("OBJECTID", LogicalFieldType.LONG, is_system=True, nullable=False),
+            FieldSpec("DLBM", LogicalFieldType.TEXT, alias="地类编码", width=20, is_system=False),
+        ],
+        {}, gdb_caps,
+    )
+    view = SchemaEditorView(info)
+    emitted: list[FieldSpec] = []
+    view.alter_field_requested.connect(lambda spec: emitted.append(spec))
+    # 双击系统字段不触发修改
+    view.table.cellDoubleClicked.emit(0, 2)
+    assert emitted == []
+    # 双击普通字段（别名列）触发修改
+    view.table.cellDoubleClicked.emit(1, 2)
+    assert len(emitted) == 1 and emitted[0].name == "DLBM"
+
+
 def test_vector_canvas_zoom_select_and_pulse_signals(qapp):
     canvas = VectorCanvasWidget()
     canvas.resize(400, 400)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import threading
 import time
 from pathlib import Path
@@ -147,6 +148,29 @@ def test_edit_session_dirty_interlock_and_partial_commit_reconciliation():
     assert es.get_cell_override(2, "MJ") == (True, "30.0")
     es.revert_all()
     assert not es.has_dirty()
+
+
+def test_worker_retains_unreferenced_task_handles_until_callbacks_run(qapp, sample_gdb: Path):
+    """验证未保存 TaskHandle 返回值时，连续提交任务的完成回调不会被 GC 丢弃。"""
+    worker = DataSourceWorker(lambda: OgrEngine(str(sample_gdb), "ds1"))
+    worker.start()
+    try:
+        fired: list[int] = []
+        for idx in range(20):
+            worker.submit(
+                lambda eng, token, i=idx: i,
+                priority=TaskPriority.HIGH,
+                on_finished=lambda val: fired.append(val),
+            )
+        gc.collect()
+        deadline = time.time() + 3.0
+        while len(fired) < 20 and time.time() < deadline:
+            gc.collect()
+            qapp.processEvents()
+            time.sleep(0.01)
+        assert sorted(fired) == list(range(20))
+    finally:
+        worker.shutdown()
 
 
 def test_tool_registry_registration():

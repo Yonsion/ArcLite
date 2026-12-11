@@ -804,20 +804,32 @@ class OgrEngine(BaseGeoEngine):
             committed_deletes=len(del_set),
         )
 
-    def _build_ogr_field_defn(self, spec: FieldSpec) -> ogr.FieldDefn:
+    def _build_ogr_field_defn(self, spec: FieldSpec, *, preserve_zero_width: bool = False) -> ogr.FieldDefn:
+        """根据逻辑字段定义构造 GDAL/OGR 的 FieldDefn 对象。
+
+        参数：
+            spec (FieldSpec): 逻辑字段定义。
+            preserve_zero_width (bool): 为 True 时保留文本字段 width=0（不限长度），不自动回填 50。
+
+        返回：
+            ogr.FieldDefn: 构造完成的 OGR 字段定义对象。
+        """
         ogr_t, ogr_st = map_logical_to_ogr(spec.field_type)
         fd = ogr.FieldDefn(spec.name, ogr_t)
         if ogr_st != ogr.OFSTNone:
             fd.SetSubType(ogr_st)
         if spec.field_type == LogicalFieldType.TEXT:
-            fd.SetWidth(spec.width or 50)
+            if spec.width > 0:
+                fd.SetWidth(spec.width)
+            elif not preserve_zero_width:
+                fd.SetWidth(50)
         elif spec.width > 0:
             fd.SetWidth(spec.width)
         if spec.precision > 0:
             fd.SetPrecision(spec.precision)
         fd.SetNullable(1 if spec.nullable else 0)
-        if spec.alias and self.capabilities.read_aliases and hasattr(fd, "SetAlternativeName"):
-            fd.SetAlternativeName(spec.alias)
+        if self.capabilities.read_aliases and hasattr(fd, "SetAlternativeName"):
+            fd.SetAlternativeName(spec.alias or "")
         return fd
 
     def add_fields(self, layer_name: str, fields: list[FieldSpec], insert_after: str | None = None) -> None:
@@ -1020,16 +1032,32 @@ class OgrEngine(BaseGeoEngine):
         ds.FlushCache()
 
     def alter_field(self, layer_name: str, old_name: str, new_spec: FieldSpec) -> None:
+        """修改指定图层的字段定义（名称、别名、宽度、精度、可空性）。
+
+        参数：
+            layer_name (str): 目标图层名称。
+            old_name (str): 原字段名称。
+            new_spec (FieldSpec): 修改后的字段定义。
+
+        返回：
+            None
+        """
         info = self.get_layer_info(layer_name)
         fmap = {f.name: f for f in info.fields}
         if old_name not in fmap:
             raise ValidationError(f"字段 '{old_name}' 不存在。")
-        if fmap[old_name].is_system or is_system_field(old_name):
+        old_spec = fmap[old_name]
+        if old_spec.is_system or is_system_field(old_name):
             raise ValidationError(f"系统字段 '{old_name}' 禁止修改。")
         others = {f.name for f in info.fields if f.name.lower() != old_name.lower()}
-        errs = validate_field_spec(new_spec, others, self.capabilities)
+        errs = validate_field_spec(new_spec, others, self.capabilities, unchanged_name=old_name)
         if errs:
             raise ValidationError("\n".join(errs))
+
+        old_alias = old_spec.alias or ""
+        new_alias = new_spec.alias or ""
+        if not self.capabilities.read_aliases and new_alias != old_alias:
+            raise ValidationError("当前格式不支持设置或修改字段别名，如需维护别名请导出为 GDB 或 GPKG。")
 
         if self.format == DataSourceFormat.GEOJSON:
             def _alt_gj(src_lyr: ogr.Layer, out_lyr: ogr.Layer) -> None:
@@ -1037,7 +1065,7 @@ class OgrEngine(BaseGeoEngine):
                 for i in range(sdefn.GetFieldCount()):
                     fd = sdefn.GetFieldDefn(i)
                     if fd.GetName() == old_name:
-                        out_lyr.CreateField(self._build_ogr_field_defn(new_spec))
+                        out_lyr.CreateField(self._build_ogr_field_defn(new_spec, preserve_zero_width=True))
                     else:
                         out_lyr.CreateField(fd)
                 odefn = out_lyr.GetLayerDefn()
@@ -1059,12 +1087,25 @@ class OgrEngine(BaseGeoEngine):
         lyr = self._require_layer(layer_name)
         defn = lyr.GetLayerDefn()
         idx = defn.GetFieldIndex(old_name)
-        new_fd = self._build_ogr_field_defn(new_spec)
-        flags = ogr.ALTER_NAME_FLAG | ogr.ALTER_WIDTH_PRECISION_FLAG
-        if hasattr(ogr, "ALTER_ALTERNATIVE_NAME_FLAG"):
+
+        # 仅按实际变更的属性组合 OGR ALTER 标志，避免修改别名时误改宽度或触发不必要的表重建
+        flags = 0
+        if new_spec.name != old_spec.name:
+            flags |= ogr.ALTER_NAME_FLAG
+        width_prec_changed = (
+            new_spec.width != old_spec.width or new_spec.precision != old_spec.precision
+        )
+        if width_prec_changed:
+            flags |= ogr.ALTER_WIDTH_PRECISION_FLAG
+        if self.capabilities.read_aliases and new_alias != old_alias and hasattr(ogr, "ALTER_ALTERNATIVE_NAME_FLAG"):
             flags |= ogr.ALTER_ALTERNATIVE_NAME_FLAG
-        if hasattr(ogr, "ALTER_NULLABLE_FLAG"):
+        if new_spec.nullable != old_spec.nullable and hasattr(ogr, "ALTER_NULLABLE_FLAG"):
             flags |= ogr.ALTER_NULLABLE_FLAG
+
+        if flags == 0:
+            return
+
+        new_fd = self._build_ogr_field_defn(new_spec, preserve_zero_width=True)
         err = lyr.AlterFieldDefn(idx, new_fd, flags)
         if err != 0:
             raise EngineError(f"修改字段 '{old_name}' 失败 (OGR code {err})")

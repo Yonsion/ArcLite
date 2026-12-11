@@ -105,8 +105,20 @@ def validate_field_spec(
     spec: FieldSpec,
     existing_names: set[str],
     capabilities: EngineCapabilities,
+    *,
+    unchanged_name: str | None = None,
 ) -> list[str]:
-    """Validate a proposed FieldSpec against naming, reserved-word, and format limits."""
+    """校验待新增或修改的字段定义，检查命名规范、保留字及格式约束。
+
+    参数：
+        spec (FieldSpec): 待校验的字段定义。
+        existing_names (set[str]): 当前图层已存在的其他字段名集合。
+        capabilities (EngineCapabilities): 当前数据源引擎能力描述。
+        unchanged_name (str | None): 修改字段时的原始字段名；若未改名则豁免历史字段名保留字与格式限制。
+
+    返回：
+        list[str]: 校验错误信息列表，为空表示通过。
+    """
     errors: list[str] = []
     name = (spec.name or "").strip()
     if not name:
@@ -115,27 +127,34 @@ def validate_field_spec(
 
     if is_system_field(name):
         errors.append(f"字段名 '{name}' 为系统保留字段，禁止新建或修改。")
-    if name.upper() in _SQL_RESERVED_WORDS:
-        errors.append(f"字段名 '{name}' 为 SQL 保留字，请更换名称。")
-    if not _FIELD_NAME_RE.match(name):
-        errors.append(f"字段名 '{name}' 非法：必须以字母、下划线或中文开头，且仅包含字母、数字、下划线或中文。")
 
-    if capabilities.max_field_name_bytes is not None:
-        byte_len = len(name.encode("utf-8"))
-        if byte_len > capabilities.max_field_name_bytes:
-            errors.append(
-                f"字段名 '{name}' UTF-8 字节长度 ({byte_len}) 超过当前格式上限 ({capabilities.max_field_name_bytes} 字节)。"
-            )
-    elif len(name) > 64:
-        errors.append(f"字段名 '{name}' 长度 ({len(name)}) 超过 64 字符限制。")
+    is_renamed = unchanged_name is None or name != unchanged_name
+    if is_renamed:
+        if name.upper() in _SQL_RESERVED_WORDS:
+            errors.append(f"字段名 '{name}' 为 SQL 保留字，请更换名称。")
+        if not _FIELD_NAME_RE.match(name):
+            errors.append(f"字段名 '{name}' 非法：必须以字母、下划线或中文开头，且仅包含字母、数字、下划线或中文。")
+
+        if capabilities.max_field_name_bytes is not None:
+            byte_len = len(name.encode("utf-8"))
+            if byte_len > capabilities.max_field_name_bytes:
+                errors.append(
+                    f"字段名 '{name}' UTF-8 字节长度 ({byte_len}) 超过当前格式上限 ({capabilities.max_field_name_bytes} 字节)。"
+                )
+        elif len(name) > 64:
+            errors.append(f"字段名 '{name}' 长度 ({len(name)}) 超过 64 字符限制。")
 
     existing_lower = {e.lower() for e in existing_names}
     if name.lower() in existing_lower:
         errors.append(f"字段 '{name}' 已存在（不区分大小写）。")
 
     if spec.field_type == LogicalFieldType.TEXT:
-        width = spec.width or 50
-        if width <= 0 or width > capabilities.max_text_width:
+        width = spec.width
+        if width < 0 or (width > 0 and width > capabilities.max_text_width and is_renamed):
+            errors.append(
+                f"文本字段宽度 ({width}) 超出范围 (1..{capabilities.max_text_width})。"
+            )
+        elif width > capabilities.max_text_width and unchanged_name is None:
             errors.append(
                 f"文本字段宽度 ({width}) 超出范围 (1..{capabilities.max_text_width})。"
             )

@@ -88,6 +88,7 @@ class SchemaEditorView(QWidget):
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.verticalHeader().setDefaultSectionSize(26)
+        self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         layout.addWidget(self.table, 1)
 
         self.set_layer_info(layer_info)
@@ -125,12 +126,34 @@ class SchemaEditorView(QWidget):
                 extra.append(f"默认:{f.default_value}")
             self.table.setItem(r, 8, QTableWidgetItem(" | ".join(extra)))
 
-    def _on_alter(self) -> None:
-        row = self.table.currentRow()
+    def _on_cell_double_clicked(self, row: int, _col: int) -> None:
+        """双击非系统字段行时快捷触发修改字段弹窗。
+
+        参数：
+            row (int): 被双击的行索引。
+            _col (int): 被双击的列索引。
+
+        返回：
+            None
+        """
+        if not self._layer_info.capabilities.alter_fields:
+            return
         if 0 <= row < len(self._layer_info.fields):
             f = self._layer_info.fields[row]
             if not (f.is_system or is_system_field(f.name)):
                 self.alter_field_requested.emit(f)
+
+    def _on_alter(self) -> None:
+        """响应“修改字段”按钮点击，校验选中行后发出修改请求。"""
+        row = self.table.currentRow()
+        if not (0 <= row < len(self._layer_info.fields)):
+            QMessageBox.information(self, "未选择字段", "请先选中要修改的非系统字段行。")
+            return
+        f = self._layer_info.fields[row]
+        if f.is_system or is_system_field(f.name):
+            QMessageBox.information(self, "系统字段锁定", f"字段 '{f.name}' 为系统字段，禁止修改。")
+            return
+        self.alter_field_requested.emit(f)
 
     def _on_toggle_select_all(self) -> None:
         checkable_rows = []
