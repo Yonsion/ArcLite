@@ -24,6 +24,7 @@ class AppSettings:
     page_size: int = 1000
     recent_paths: list[str] = field(default_factory=list)
     recent_crs: list[dict[str, Any]] = field(default_factory=list)
+    arcgis_python_path: str = ""
     window_width: int = 1360
     window_height: int = 860
 
@@ -64,6 +65,7 @@ class AppSettings:
                 page_size=max(100, int(data.get("page_size", 1000))),
                 recent_paths=list(data.get("recent_paths", []))[:15],
                 recent_crs=cleaned_crs,
+                arcgis_python_path=str(data.get("arcgis_python_path", "") or ""),
                 window_width=max(800, int(data.get("window_width", 1360))),
                 window_height=max(600, int(data.get("window_height", 860))),
             )

@@ -37,7 +37,7 @@ def export_layer_data(
     engine: BaseGeoEngine,
     layer_name: str,
     output_path: Path,
-    fmt: Literal["xlsx", "csv", "geojson", "gpkg"],
+    fmt: Literal["xlsx", "csv", "geojson", "gpkg", "shp", "gdb", "mdb"],
     scope: ExportScope,
     where_sql: str | None = None,
     selected_fids: list[int] | None = None,
@@ -45,7 +45,34 @@ def export_layer_data(
     missing_crs_policy: MissingCrsPolicy = MissingCrsPolicy.FAIL,
     progress_cb: Callable[[int, int, str], None] | None = None,
     token: CancellationToken | None = None,
+    *,
+    shp_encoding: Literal["UTF-8", "GB18030"] = "UTF-8",
+    mdb_engine_mode: Literal["auto", "arcpy", "pyodbc"] = "auto",
+    arcgis_python_path: str | None = None,
+    overwrite: bool = True,
 ) -> int:
+    """将单图层按指定范围导出为表格或矢量格式（XLSX / CSV / GeoJSON / GPKG / SHP / GDB / MDB）。
+
+    参数：
+        engine (BaseGeoEngine): 已打开的数据源引擎。
+        layer_name (str): 待导出图层或纯属性表名称。
+        output_path (Path): 输出文件或 `.gdb` 目标路径。
+        fmt (Literal["xlsx", "csv", "geojson", "gpkg", "shp", "gdb", "mdb"]): 目标格式标识。
+        scope (ExportScope): 导出记录范围（全部、SQL 筛选结果、选中记录）。
+        where_sql (str | None): 当 `scope == FILTERED` 时的 SQL 条件。
+        selected_fids (list[int] | None): 当 `scope == SELECTED` 时的 FID 列表。
+        include_geom_summary (bool): 导出 XLSX/CSV 时是否附带面积/长度/WKT 摘要列。
+        missing_crs_policy (MissingCrsPolicy): GeoJSON 缺失坐标系时的处理策略。
+        progress_cb (Callable[[int, int, str], None] | None): 可选进度回调。
+        token (CancellationToken | None): 可选取消令牌。
+        shp_encoding (Literal["UTF-8", "GB18030"]): 导出 Shapefile 时的字符编码。
+        mdb_engine_mode (Literal["auto", "arcpy", "pyodbc"]): 导出 MDB 时的写入引擎模式。
+        arcgis_python_path (str | None): 可选自定义 ArcGIS 10.x Python 路径。
+        overwrite (bool): 输出目标已存在时是否允许覆盖，默认 True。
+
+    返回：
+        int: 实际导出的要素/记录条数。
+    """
     info = engine.get_layer_info(layer_name)
     fids: list[int] | None = None
     eff_where: str | None = None
@@ -53,6 +80,28 @@ def export_layer_data(
         fids = list(selected_fids or [])
     elif scope == ExportScope.FILTERED:
         eff_where = where_sql
+
+    # SHP / GDB / MDB 复用统一格式转换引擎，共享严格预检、编码与双引擎 MDB 写入能力
+    if fmt in ("shp", "gdb", "mdb"):
+        from arclite.core.format_converter import ConversionOptions, convert_engine_layers
+
+        rep = convert_engine_layers(
+            engine,
+            [layer_name],
+            output_path,
+            ConversionOptions(
+                target_format=fmt,
+                overwrite=overwrite,
+                shp_encoding=shp_encoding,
+                mdb_engine_mode=mdb_engine_mode,
+                arcgis_python_path=arcgis_python_path,
+            ),
+            where_sql=eff_where,
+            selected_fids=fids,
+            progress_cb=progress_cb,
+            token=token,
+        )
+        return rep.total_features
 
     if fmt == "xlsx":
         row_total = len(fids) if fids is not None else len(engine.query_fids(layer_name, eff_where))

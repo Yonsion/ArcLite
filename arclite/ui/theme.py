@@ -35,6 +35,7 @@ _SVG_PATHS: dict[str, str] = {
     "export": '<path d="M12 3v12M8 7l4-4 4 4M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     "upgrade": '<path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="{c}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>',
     "reproject": '<circle cx="12" cy="12" r="8.5" fill="none" stroke="{c}" stroke-width="1.8"/><ellipse cx="12" cy="12" rx="4" ry="8.5" fill="none" stroke="{c}" stroke-width="1.5"/><path d="M3.8 12h16.4" stroke="{c}" stroke-width="1.5"/><path d="M16 4l3 2-2.5 2.5" fill="none" stroke="{c}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+    "convert": '<path d="M4 8h13M13 4l4 4-4 4M20 16H7M11 12l-4 4 4 4" fill="none" stroke="{c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>',
     "open": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="{c}" stroke-width="2"/>',
 }
 

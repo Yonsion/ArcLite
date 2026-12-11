@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QAction, QIcon
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,16 +21,24 @@ from PySide6.QtWidgets import (
 )
 
 from arclite.core.datasource_worker import TaskPriority
+from arclite.core.engine_base import CancellationToken
 from arclite.core.errors import CancelledError
 from arclite.core.excel_schema import export_schema_to_excel
-from arclite.core.mdb_upgrader import upgrade_engine_to_target
+from arclite.core.format_converter import (
+    ConversionInputItem,
+    ConversionOptions,
+    ConversionReport,
+    TargetFormat,
+    convert_engine_layers,
+    convert_sources,
+)
 from arclite.core.models import CatalogNode, CrsInfo, GeometryKind, LayerInfo
 from arclite.core.reprojector import ReprojectReport, reproject_datasource, reproject_layer
 from arclite.core.tool_registry import LayerToolContext, ToolRegistry, ToolSpec
 from arclite.core.workspace_manager import WorkspaceManager
 from arclite.ui.catalog_tree import CatalogTreeWidget
+from arclite.ui.dialogs.format_convert_dialog import FormatConvertDialog
 from arclite.ui.dialogs.reproject_dialog import ReprojectDialog
-from arclite.ui.dialogs.upgrade_dialog import UpgradeDialog
 from arclite.ui.layer_tab import LayerTabWidget
 from arclite.ui.log_console import LogConsoleWidget
 from arclite.ui.theme import apply_theme, current_theme, svg_icon
@@ -43,6 +51,49 @@ from arclite.utils.odbc_checker import (
 from arclite.utils.settings import AppSettings
 
 _LOG = get_logger("arclite.ui.main_window")
+
+
+class _DiskConvertThread(QThread):
+    """独立后台线程，用于执行免挂载磁盘文件批量格式转换并汇报进度。
+
+    用途：
+        在用户通过顶部菜单直接选择磁盘文件/文件夹进行格式互转时，避免阻塞 UI 主线程。
+    """
+
+    progress = Signal(int, int, str)
+    finished_report = Signal(object)
+    failed_error = Signal(object)
+
+    def __init__(
+        self,
+        items: list[ConversionInputItem],
+        target_path: Path,
+        options: ConversionOptions,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._items = items
+        self._target_path = target_path
+        self._options = options
+        self.token = CancellationToken()
+
+    def cancel(self) -> None:
+        """请求协作取消当前磁盘格式转换任务。"""
+        self.token.cancel()
+
+    def run(self) -> None:
+        """在后台线程中调用 `convert_sources()` 并通过信号回传进度或结果。"""
+        try:
+            rep = convert_sources(
+                self._items,
+                self._target_path,
+                self._options,
+                progress_cb=lambda c, t, m: self.progress.emit(c, t, m),
+                token=self.token,
+            )
+            self.finished_report.emit(rep)
+        except Exception as exc:
+            self.failed_error.emit(exc)
 
 
 class MainWindow(QMainWindow):
@@ -63,6 +114,7 @@ class MainWindow(QMainWindow):
             )
         )
         self._open_tabs: dict[tuple[str, str], LayerTabWidget] = {}
+        self._bg_convert_threads: set[_DiskConvertThread] = set()
 
         self.setWindowTitle("ArcLite - 轻量地理数据台")
         self.resize(self.settings.window_width, self.settings.window_height)
@@ -126,10 +178,14 @@ class MainWindow(QMainWindow):
         menu_view.addAction(self.log_dock.toggleViewAction())
 
         menu_tools = self.menuBar().addMenu("工具(&T)")
+        self.act_format_convert = QAction(svg_icon("convert"), "格式转换 (GDB / MDB / SHP)...", self)
+        self.act_format_convert.triggered.connect(self._open_disk_format_convert_dialog)
         self.act_reproject_layer = QAction(svg_icon("reproject"), "当前图层坐标系转化...", self)
         self.act_reproject_layer.triggered.connect(self._reproject_current_tab)
         self.act_reproject_ds = QAction(svg_icon("reproject"), "整库批量坐标系转化...", self)
         self.act_reproject_ds.triggered.connect(self._reproject_current_or_selected_datasource)
+        menu_tools.addAction(self.act_format_convert)
+        menu_tools.addSeparator()
         menu_tools.addAction(self.act_reproject_layer)
         menu_tools.addAction(self.act_reproject_ds)
 
@@ -137,6 +193,8 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         tb.addAction(act_open_gdb)
         tb.addAction(act_open_file)
+        tb.addSeparator()
+        tb.addAction(self.act_format_convert)
         tb.addSeparator()
         tb.addAction(act_theme)
 
@@ -151,6 +209,8 @@ class MainWindow(QMainWindow):
         self.catalog_tree.paths_dropped.connect(self._on_paths_dropped)
         self.catalog_tree.layer_activated.connect(self.open_layer_tab)
         self.catalog_tree.upgrade_requested.connect(self._open_upgrade_dialog)
+        self.catalog_tree.convert_datasource_requested.connect(self._open_mounted_format_convert_dialog)
+        self.catalog_tree.convert_layer_requested.connect(self._open_layer_format_convert_dialog)
         self.catalog_tree.export_schema_requested.connect(self._export_schema_from_tree)
         self.catalog_tree.reproject_layer_requested.connect(self._open_reproject_layer_dialog)
         self.catalog_tree.reproject_datasource_requested.connect(self._open_reproject_datasource_dialog)
@@ -316,6 +376,45 @@ class MainWindow(QMainWindow):
         )
 
     def _open_upgrade_dialog(self, ds_id: str) -> None:
+        """响应 MDB 表结构页“一键转 GDB”快捷入口，预选目标为 GDB 打开统一格式转换弹窗。
+
+        参数：
+            ds_id (str): 数据源标识。
+
+        返回：
+            None
+        """
+        self._open_mounted_format_convert_dialog(ds_id, default_target_format="gdb")
+
+    def _open_layer_format_convert_dialog(self, ds_id: str, layer_name: str) -> None:
+        """从目录树单图层/表右键打开格式转换弹窗并仅预选该图层。
+
+        参数：
+            ds_id (str): 数据源标识。
+            layer_name (str): 被右键点击的图层或属性表名称。
+
+        返回：
+            None
+        """
+        self._open_mounted_format_convert_dialog(ds_id, preselected_layers=[layer_name])
+
+    def _open_mounted_format_convert_dialog(
+        self,
+        ds_id: str,
+        *,
+        preselected_layers: list[str] | None = None,
+        default_target_format: TargetFormat | None = None,
+    ) -> None:
+        """异步收集已挂载数据源的全部图层并弹出统一格式转换配置窗口。
+
+        参数：
+            ds_id (str): 已挂载数据源标识。
+            preselected_layers (list[str] | None): 可选预勾选图层名称列表，默认全选。
+            default_target_format (TargetFormat | None): 可选默认目标格式。
+
+        返回：
+            None
+        """
         src_path = self.workspace_manager.get_path(ds_id) or ""
         worker = self.workspace_manager.get_worker(ds_id)
 
@@ -333,33 +432,182 @@ class MainWindow(QMainWindow):
             return names
 
         def _show_dlg(names: list[str]) -> None:
-            dlg = UpgradeDialog(names, src_path, parent=self)
-            if dlg.exec() != UpgradeDialog.DialogCode.Accepted:
+            if not names:
+                QMessageBox.information(self, "提示", "该数据源中没有可转换的图层或属性表。")
                 return
-            sel = dlg.selected_layers()
+            dlg = FormatConvertDialog(
+                mounted_source_path=src_path,
+                mounted_layers=names,
+                preselected_layers=preselected_layers,
+                default_target_format=default_target_format,
+                arcgis_python_path=self.settings.arcgis_python_path,
+                parent=self,
+            )
+            if dlg.exec() != FormatConvertDialog.DialogCode.Accepted:
+                return
+            self._persist_arcgis_python_if_changed(dlg.custom_arcgis_python())
+            sel = dlg.selected_mounted_layers()
             out_path = dlg.target_path()
-            fmt = dlg.target_format()
-            ow = dlg.overwrite()
+            opts = dlg.build_options()
             if not sel:
                 return
-            worker.submit(
-                lambda eng, tok: upgrade_engine_to_target(eng, sel, out_path, fmt, overwrite=ow, token=tok),
+
+            prog = QProgressDialog(f"正在转换为 {opts.target_format.upper()}...", "取消", 0, max(1, len(sel)), self)
+            prog.setWindowTitle("格式转换进度")
+            prog.setWindowModality(Qt.WindowModality.WindowModal)
+            prog.setMinimumDuration(0)
+            prog.show()
+
+            def _on_prog(done: int, total: int, msg: str) -> None:
+                prog.setMaximum(max(1, total))
+                prog.setValue(min(done, max(1, total)))
+                prog.setLabelText(msg)
+
+            def _on_done(rep: ConversionReport) -> None:
+                prog.close()
+                self._show_conversion_report(rep)
+
+            def _on_err(exc: Exception) -> None:
+                prog.close()
+                if isinstance(exc, CancelledError):
+                    _LOG.info("已取消格式转换任务。")
+                    return
+                QMessageBox.critical(self, "格式转换失败", str(exc))
+
+            handle = worker.submit(
+                lambda eng, tok, cb: convert_engine_layers(
+                    eng,
+                    sel,
+                    out_path,
+                    opts,
+                    progress_cb=cb,
+                    token=tok,
+                ),
                 TaskPriority.LOW,
-                on_finished=lambda rep: self._on_upgrade_done(rep),
-                on_failed=lambda exc: QMessageBox.critical(self, "升级失败", str(exc)),
+                with_progress=True,
+                on_finished=_on_done,
+                on_failed=_on_err,
+                on_progress=_on_prog,
             )
+            prog.canceled.connect(handle.cancel)
 
-        worker.submit(_collect_names, TaskPriority.HIGH, on_finished=_show_dlg)
+        worker.submit(
+            _collect_names,
+            TaskPriority.HIGH,
+            on_finished=_show_dlg,
+            on_failed=lambda exc: QMessageBox.critical(self, "读取图层清单失败", str(exc)),
+        )
 
-    def _on_upgrade_done(self, report) -> None:
-        msg = f"升级完成！共迁移 {report.layers_migrated} 个图层、{report.total_features} 条要素、{report.domains_migrated} 个值域。"
+    def _open_disk_format_convert_dialog(self) -> None:
+        """从顶部工具菜单/工具栏打开免挂载磁盘文件批量格式转换弹窗。
+
+        返回：
+            None
+        """
+        dlg = FormatConvertDialog(
+            arcgis_python_path=self.settings.arcgis_python_path,
+            parent=self,
+        )
+        if dlg.exec() != FormatConvertDialog.DialogCode.Accepted:
+            return
+        self._persist_arcgis_python_if_changed(dlg.custom_arcgis_python())
+        items = dlg.selected_disk_items()
+        out_path = dlg.target_path()
+        opts = dlg.build_options()
+        if not items:
+            return
+
+        prog = QProgressDialog(f"正在批量转换为 {opts.target_format.upper()}...", "取消", 0, max(1, len(items)), self)
+        prog.setWindowTitle("格式转换进度")
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.show()
+
+        th = _DiskConvertThread(items, out_path, opts, parent=self)
+        self._bg_convert_threads.add(th)
+
+        def _cleanup() -> None:
+            self._bg_convert_threads.discard(th)
+            th.deleteLater()
+
+        def _on_prog(done: int, total: int, msg: str) -> None:
+            prog.setMaximum(max(1, total))
+            prog.setValue(min(done, max(1, total)))
+            prog.setLabelText(msg)
+
+        def _on_done(rep: ConversionReport) -> None:
+            prog.close()
+            _cleanup()
+            self._show_conversion_report(rep)
+
+        def _on_err(exc: Exception) -> None:
+            prog.close()
+            _cleanup()
+            if isinstance(exc, CancelledError):
+                _LOG.info("已取消磁盘批量格式转换任务。")
+                return
+            QMessageBox.critical(self, "格式转换失败", str(exc))
+
+        th.progress.connect(_on_prog)
+        th.finished_report.connect(_on_done)
+        th.failed_error.connect(_on_err)
+        prog.canceled.connect(th.cancel)
+        th.start()
+
+    def _persist_arcgis_python_if_changed(self, custom_py: str) -> None:
+        """若用户在弹窗修改了自定义 ArcGIS 10.x Python 路径则持久化保存。
+
+        参数：
+            custom_py (str): 自定义解释器路径字符串。
+
+        返回：
+            None
+        """
+        if custom_py != self.settings.arcgis_python_path:
+            self.settings.arcgis_python_path = custom_py
+            self.settings.save()
+
+    def _show_conversion_report(self, report: ConversionReport) -> None:
+        """展示格式转换结果汇总报告，并询问是否立即在目录树中打开新产物。
+
+        参数：
+            report (ConversionReport): 格式转换结果报告对象。
+
+        返回：
+            None
+        """
+        lines = [
+            f"输出路径: {report.target_path}",
+            f"目标格式: {report.target_format.upper()}",
+            f"成功转换图层/表: {report.layers_converted} 个，要素总计: {report.total_features} 条",
+        ]
+        if report.domains_migrated:
+            lines.append(f"迁移值域: {report.domains_migrated} 个")
+        if report.mdb_engine_used:
+            eng_txt = (
+                "本机 ArcGIS 10.x (arcpy)"
+                if report.mdb_engine_used == "arcpy"
+                else "内置模板免 ArcGIS (pyodbc)"
+            )
+            lines.append(f"MDB 写入引擎: {eng_txt}")
         if report.linearized_curve_counts:
-            msg += f"\n曲线离散化图层: {report.linearized_curve_counts}"
+            lines.append(f"曲线离散化图层: {report.linearized_curve_counts}")
         if report.warnings:
-            msg += "\n警告:\n" + "\n".join(report.warnings[:5])
-        ans = QMessageBox.question(self, "升级成功", msg + "\n\n是否立即在目录树中打开新数据库？")
-        if ans == QMessageBox.StandardButton.Yes:
-            self.open_path(str(report.target_path))
+            lines.append("\n告警信息（最多展示 8 条）:")
+            lines.extend(f"- {w}" for w in report.warnings[:8])
+
+        open_candidates = [p for p in report.output_files if p.exists()]
+        if open_candidates:
+            ans = QMessageBox.question(
+                self,
+                "格式转换完成",
+                "\n".join(lines) + "\n\n是否立即在目录树中打开新生成的矢量数据？",
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                for p in open_candidates[:10]:
+                    self.open_path(str(p))
+        else:
+            QMessageBox.information(self, "格式转换完成", "\n".join(lines))
 
     def _collect_workspace_layer_crs(self) -> list[tuple[str, CrsInfo]]:
         """收集当前已打开图层标签页中带有效坐标系的图层清单。
@@ -459,6 +707,7 @@ class MainWindow(QMainWindow):
                 selected_count=len(sel_fids),
                 recent_crs=self.settings.recent_crs,
                 workspace_layers=self._collect_workspace_layer_crs(),
+                arcgis_python_path=self.settings.arcgis_python_path,
                 parent=self,
             )
             if dlg.exec() != ReprojectDialog.DialogCode.Accepted:
@@ -513,8 +762,10 @@ class MainWindow(QMainWindow):
                     overwrite=ow,
                     progress_cb=cb,
                     token=tok,
+                    arcgis_python_path=self.settings.arcgis_python_path or None,
                 ),
                 TaskPriority.LOW,
+                with_progress=True,
                 on_finished=_on_done,
                 on_failed=_on_err,
                 on_progress=_on_prog,
@@ -563,6 +814,7 @@ class MainWindow(QMainWindow):
                 layer_infos=infos,
                 recent_crs=self.settings.recent_crs,
                 workspace_layers=self._collect_workspace_layer_crs(),
+                arcgis_python_path=self.settings.arcgis_python_path,
                 parent=self,
             )
             if dlg.exec() != ReprojectDialog.DialogCode.Accepted:
@@ -576,7 +828,7 @@ class MainWindow(QMainWindow):
             sel_layers = dlg.selected_layers()
             out_path = dlg.output_path()
             fmt = dlg.target_format()
-            if fmt not in ("gdb", "gpkg"):
+            if fmt not in ("gdb", "gpkg", "mdb"):
                 fmt = "gdb"
             miss_mode = dlg.missing_crs_mode()
             def_src = dlg.default_source_crs()
@@ -620,8 +872,10 @@ class MainWindow(QMainWindow):
                     datum_params=datum,
                     progress_cb=cb,
                     token=tok,
+                    arcgis_python_path=self.settings.arcgis_python_path or None,
                 ),
                 TaskPriority.LOW,
+                with_progress=True,
                 on_finished=_on_done,
                 on_failed=_on_err,
                 on_progress=_on_prog,
@@ -651,6 +905,13 @@ class MainWindow(QMainWindow):
         ]
         if report.domains_migrated:
             lines.append(f"迁移值域: {report.domains_migrated} 个")
+        if report.mdb_engine_used:
+            eng_txt = (
+                "本机 ArcGIS 10.x (arcpy)"
+                if report.mdb_engine_used == "arcpy"
+                else "内置模板免 ArcGIS (pyodbc)"
+            )
+            lines.append(f"MDB 写入引擎: {eng_txt}")
         if report.linearized_curve_counts:
             lines.append(f"曲线离散化图层: {report.linearized_curve_counts}")
         if report.warnings:
@@ -706,6 +967,11 @@ class MainWindow(QMainWindow):
             w = self.tab_widget.widget(i)
             if isinstance(w, LayerTabWidget):
                 w.close_tab()
+        for th in list(self._bg_convert_threads):
+            th.cancel()
+            if th.isRunning():
+                th.wait(3000)
+        self._bg_convert_threads.clear()
         self.workspace_manager.close_all()
         unsubscribe_logs(self.log_console.append_log)
         self.settings.window_width = self.width()
